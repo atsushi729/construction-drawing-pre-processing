@@ -1,126 +1,62 @@
-# drawmatch：図面のページ間部材マッチングと部材検索の検証PoC
+# drawmatch
 
-複数ページの構造図（柱リスト・梁リスト・各階伏図・各通り軸組図）から部材グラフを作り、次の2点を確かめるためのPoCです。
+構造図のPDFから柱・梁を検出し、ページをまたいで同じ部材を対応付ける検証用アプリです。
 
-1. ページをまたいで同じ部材を対応付けられるか
-2. 符号・位置・シートを指定して、部材とその出現箇所を検索できるか
-
-検証には、ベクターPDFで生成した合成図面セットを使います。合成図面には正解データが付いているので、精度を数値で測れます。
-
-## 方式（前回の議論で決めた構成）
-
-| 層 | 実装 |
-|:--|:--|
-| マスターデータ | 部材インスタンスを位置キーで一意に定める。柱は（階, X通り, Y通り）、大梁は（レベル, 通り, 始点通り, 終点通り）、小梁は（レベル, 区画, 始点, 終点）。**符号はキーに含めず属性として扱う**ので、符号が書き落とされていても、別シートの符号で補える |
-| 出現 | シートごとの検出結果。出典（シート, bbox）、図面から測った寸法、符号、紐付けコストを持つ |
-| タイプ | 柱リスト・梁リストの1セル（符号, 階）。B×Dと配筋のメモを持つ |
-| 矛盾 | 上書きせずに記録する。種類は mark_mismatch / size_mismatch / undefined_mark / dim_text_inconsistent / broken_reference / grid_coord_mismatch |
-| 保存先 | SQLite（`sheets, grids, instances, appearances, types, refs, conflicts`） |
-
-### 処理の流れ
-
-1. **表題欄からシートを分類する**：「図面名称」「図番」「縮尺」のラベルの右隣にある値を読む。値の形式を検証し、図面が表題欄にはみ出していても誤読しないようにしている。
-2. **紙面座標と建物座標を対応付ける（位置合わせ）**：通り芯符号の円と一点鎖線から通り芯を見つける。次に、隣り合う通り芯の間にある寸法文字のうち、「紙面間隔 ÷ 寸法値」がシート内で一定になるものを採用する。寸法列の行に並んでいない文字（全体寸法など）は候補から外す。
-3. **縮尺をシート間の合意で補正する**：寸法が欠けていたり誤記があったりして縮尺を誤ったシートは、他シートで合意した通り芯座標から縮尺を求め直す。寸法の誤記は dim_text_inconsistent として記録する。
-4. **部材を検出する**：柱は塗りつぶし矩形、伏図の梁は平行な実線2本の組、軸組図の梁は横長の矩形として検出する。
-5. **符号を部材に紐付ける**：種別ごとにハンガリアン法で1対1に割り当てる。コストは紙面上の距離に、次の補正を加えたもの。
-   ・梁の端部15%は距離の計算から除く
-   ・G（大梁）は通り芯上、B（小梁）は通り芯外という慣習に合わない組には罰則
-   ・文字の向き（縦書き・横書き）と梁の向きが合わない組には弱い罰則
-6. **ページ間をマッチングする**：位置キーで結合する。キーが作れない出現は、平面座標の距離を使ったハンガリアン法で既存の部材に割り当てる。
-7. **合議・結合・照合を行う**：符号はシート間の多数決で決め、割れたら mark_mismatch。リスト定義と結合し、なければ undefined_mark。図面から測った寸法をリストと照合し、30mmを超えてずれたら size_mismatch。
-8. **図面参照を解決する**：詳細呼出し記号（上段が詳細番号、下段が図番）の参照先が、図面セット内に存在するかを確かめる。
-
-## 使い方
+## セットアップ
 
 ```bash
-pip install pymupdf scipy numpy pillow
-# 合成図面セットと正解データを作る（noise: clean / realistic / hard）
-python -m drawmatch generate out/set.pdf out/gt.json --seed 1 --noise realistic
-# 解析して部材グラフ(SQLite)を作り、正解と照合し、HTMLレポートを出す
-python -m drawmatch analyze out/set.pdf out/graph.db --gt out/gt.json --report out/report.html
-# 検索
-python -m drawmatch search out/graph.db "C3 2F"          # 符号（階で絞り込み）
-python -m drawmatch search out/graph.db "2F X2 Y2"       # 柱の位置
-python -m drawmatch search out/graph.db "3FL Y1 X1-X2"   # 梁の位置
-python -m drawmatch search out/graph.db S-04             # シート（参照の出入りと、部材を共有するシート）
-# 3条件×10シードの評価
-python run_experiments.py --seeds 10 --out out/experiments
-python -m pytest -q tests
+uv sync
 ```
 
-実際の図面PDFで試す場合は `analyze` に `--gt` を付けずに実行してください。伏図に描かれる柱を下階の柱とみなすか同じ階の柱とみなすかは、`--plan-column-story below|same` で切り替えます。
+`uv` が入っていない場合は、[公式のインストール手順](https://docs.astral.sh/uv/getting-started/installation/)を参照してください。
 
-## 結果（3条件 × 各10シード。平均、括弧内は最小値）
+## PDFを解析する
 
-| 条件 | ページ間リンクF1 | 符号の紐付け | 部材符号の正解率* | 矛盾検出 適合率 / 再現率 | 符号検索F1 |
-|:--|:--|:--|:--|:--|:--|
-| clean | 1.000 (1.000) | 1.000 (0.997) | 1.000 (1.000) | 1.000 / 1.000 | 1.000 (1.000) |
-| realistic | 1.000 (1.000) | 1.000 (1.000) | 0.999 (0.992) | 1.000 / 1.000 | 0.995 (0.991) |
-| hard | 1.000 (1.000) | 1.000 (1.000) | 0.996 (0.989) | 1.000 / 1.000 | 0.976 (0.969) |
-| hard、シート間の縮尺補正なし | 0.992 (0.918) | 1.000 (1.000) | 0.994 (0.975) | 0.963 (0.625) / 1.000 | 0.972 (0.930) |
+解析したいPDFを `test_pdfs/` フォルダに入れ、次を実行します。複数のPDFがあれば順番に解析します。
 
-\* どこかのシートに符号が書かれている部材に限った正解率。全シートで符号が書き落とされた部材は、原理上復元できない（hardでは部材の約6%）。
-
-ノイズ条件の内容
-・realistic：符号欠落10%、符号位置のばらつき1.0mm、偏心100mm、縮尺1/100〜1/200、字間スペース30%、縦書き符号、寸法欠落10%、縮尺空欄20%
-・hard：符号欠落25%、ばらつき1.6mm、偏心250mm、字間スペース50%、寸法欠落25%、縮尺空欄40%
-・どの条件でも、矛盾5種を1件ずつ注入している
-
-処理時間は、12〜15ページの図面セット1つあたり約0.1秒です。
-
-## 開発中に見つかり、直した失敗
-
-| 症状 | 原因 | 対処 |
-|:--|:--|:--|
-| 「C 1」が符号として認識されない | CAD出力風の字間で、抽出結果にスペースが入る | NFKC正規化と字間スペースの除去、文字片の結合 |
-| シート分類の失敗 | 図面が表題欄に食い込み、通り芯符号「X5」を図面名称として読んだ | 表題欄の値の形式を検証する |
-| 1枚のシートの縮尺が5%ずれ、寸法照合の誤検出が16件出た | 寸法が欠けたうえに1つが誤記で、多数決が誤った | 表題欄の縮尺と他シートとの合意を優先し、寸法の誤記は矛盾として記録 |
-| 全体寸法が区間寸法の誤記として誤検出された | 区間寸法が欠けた区間に全体寸法の文字があった | 寸法列の行に並ぶ文字だけを、その区間の寸法とみなす |
-| 小梁に大梁の符号が付いた | 小梁の符号が欠けていて、近くの大梁の符号が割り当てられた | 梁の端部を距離計算から除く処理と、G/Bの慣習による罰則 |
-
-この比較では、符号の紐付けをハンガリアン法にしても貪欲法と差が出ませんでした。効いたのはコストの設計（梁の端部除外、G/Bの慣習、文字の向き）です。
-
-## 限界（実図面に当てる前に知っておくべきこと）
-
-1. **評価が楽観的である**：合成図面の作図規約と解析側の前提を同じ人間（Claude）が作っているため。実図面での精度はこの表より下がる前提で見てください。
-2. **ベクターPDFだけが対象**：スキャンしたラスターPDFには、OCRと線分検出の前処理が別途必要です。
-3. **作図表現の前提**：柱は塗りつぶし矩形、伏図の梁は2本線、通り芯は円の符号と一点鎖線、表題欄は「図面名称・図番・縮尺」のラベル、という前提です。ハッチングで表現した柱、1本線の梁、1枚に複数の図が載ったシート、回転したシートには対応していません。
-4. **リストの形式**：リストは「符号が列、階が行、セルにB×D」という形式だけを読みます。断面図付きのリストや、階を範囲で書いたもの（例：2〜4階）は未対応です。
-5. **扱う部材**：柱・大梁・小梁と呼出し記号だけです。壁、スラブ、基礎、意匠図、設備図は対象外です。
-
-## 実図面で試す手順（推奨）
-
-1. 構造図1物件分のPDF（ベクター）を `analyze` にかけ、レポートの「シートと位置合わせ」で全シートが分類・位置合わせできているかを見る
-2. 失敗したシートは、表題欄の様式、柱の表現、梁の表現のどれが前提と違うかを確認し、`extract.py` / `detect.py` の該当箇所を合わせる
-3. 数十部材分の正解を手で作り、ページ間リンクと符号の精度を測る
-
-## ファイル構成
-
-```
-drawmatch/
-  generator.py  合成図面セットと正解データの生成（ノイズ・矛盾の注入を含む）
-  extract.py    PDFからの文字・線・円・矩形の抽出、表題欄の読み取り、シート分類
-  register.py   通り芯・レベル・寸法による位置合わせ、シート間の合意による縮尺補正
-  detect.py     柱・梁の検出、符号の紐付け（ハンガリアン法）
-  schedule.py   柱リスト・梁リストの読み取り
-  pipeline.py   全体の処理、ページ間マッチング、矛盾検出、SQLiteへの保存
-  search.py     検索（符号 / 位置 / シート）
-  evaluate.py   正解データとの照合
-  report.py     切り抜き画像付きのHTMLレポート
-run_experiments.py  条件×シードの評価
-tests/              回帰テスト
+```bash
+uv run python -m drawmatch analyze
 ```
 
-## 参考文献
+結果はPDFごとに `out/<PDF名>.db` と `out/<PDF名>.html` に保存されます。HTMLはブラウザで、DBはTablePlusのSQLite接続で開けます。
 
-### A. PoCの実装に考え方を取り入れたもの
+サンプルを試す場合は、`sample/drawings.pdf` を `test_pdfs/` にコピーしてください。
 
-| 文献 | 取り入れた点 | リンク |
-|:--|:--|:--|
-| Byun & Sohn (2020) ABGS: A System for the Automatic Generation of Building Information Models from Two-Dimensional CAD Drawings. *Sustainability* 12(17) | （階, 符号）をキーにした、部材リストと伏図の結合 | https://doi.org/10.3390/su12176713 |
-| Lee, Jang, Lee, Jeong & Lee (2026) Automated BIM generation from inconsistent multi-view raster architectural drawings with missing dimensions. *Automation in Construction* 187 | 制約付きの1対1割り当て（ハンガリアン法） | https://doi.org/10.1016/j.autcon.2026.106971 ／ 実装 https://github.com/hyunjun97/Multiview2BIM |
-| Liang, Fukuda & Yabuki (2026) Automated Dimension-Aware 2D-to-BIM Reconstruction Through Cross-Modal Text-Geometry Alignment. EC3 2026 | 寸法文字と図上の間隔を突き合わせた縮尺推定と、寸法誤記の検出 | https://ec-3.org/wp-content/uploads/2026/08/EC32026_212.pdf |
-| Mushkani, Bérard & Koseki (2026) Evidence-Grounded Constraint Checking in Construction Documents | 事実を出典と状態付きで持ち、矛盾を上書きしない記録方法 | https://arxiv.org/abs/2607.29058 |
-| Khan ほか (2026) Context-Aware Mapping of 2D Drawing Annotations to 3D CAD Features Using LLM-Assisted Reasoning for Manufacturing Automation | 解釈できるスコアで判定し、曖昧なものは人に回す設計（LLMの段階は未実装） | https://arxiv.org/abs/2602.18296 |
-| plangraph（OSS） | 図番の表記揺れの正規化 | https://github.com/ChainMailGlobal/plangraph |
+```bash
+cp sample/drawings.pdf test_pdfs/
+uv run python -m drawmatch analyze
+open out/drawings.html
+```
+
+## 検索する
+
+```bash
+uv run python -m drawmatch search out/drawings.db
+```
+
+`検索> ` に次のような語を入力すると、続けて検索できます。終了するには `exit` または `Ctrl-D` を入力します。
+
+| 入力例 | 検索内容 |
+|---|---|
+| `C3 2F` | 符号C3の2階の部材 |
+| `2F X2 Y2` | 2階のX2・Y2にある柱 |
+| `3FL Y1 X1-X2` | 指定した位置の梁 |
+| `S-05` | シートの部材数、参照先、共有部材のあるシート |
+
+1回だけ検索する場合は、末尾に検索語を付けます。
+
+```bash
+uv run python -m drawmatch search out/drawings.db "C3 2F"
+```
+
+検索は保存済みのSQLiteデータを使います。BM25や自然文検索は実装していません。
+
+現在はベクターPDF向けのPoCです。スキャン画像のPDFには対応していません。柱・梁・表題欄・部材リストの描き方にも前提があるため、実際の図面では検出結果をレポートで確認してください。
+
+## 開発・評価
+
+```bash
+uv run python -m drawmatch generate out/set.pdf out/gt.json --seed 1 --noise realistic
+uv run python -m drawmatch analyze out/set.pdf out/graph.db --gt out/gt.json --report out/report.html
+uv run pytest -q tests
+```
