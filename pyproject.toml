@@ -1,0 +1,17 @@
+[project]
+name = "drawmatch"
+version = "0.1.0"
+description = "構造図のページ間部材マッチング検証用アプリ"
+requires-python = ">=3.11"
+dependencies = [
+    "pymupdf>=1.24",
+    "scipy",
+    "numpy",
+    "pillow",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "pytest",
+]

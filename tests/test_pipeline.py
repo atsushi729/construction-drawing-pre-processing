@@ -1,4 +1,4 @@
-"""生成→解析→評価を通しで回す回帰テスト。  python -m pytest -q"""
+"""生成→解析→評価を通しで回す回帰テスト。  uv run pytest -q"""
 import os
 import sys
 import tempfile
