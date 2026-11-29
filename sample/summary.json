@@ -1,0 +1,513 @@
+{
+ "clean/full": {
+  "reg_max_err_mm": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "det_col_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "det_beam_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_acc": {
+   "mean": 0.9997,
+   "min": 0.9974,
+   "max": 1.0
+  },
+  "label_wrong": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "link_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "mark_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "mark_acc_labeled": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "type_link_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "conflict_p": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "conflict_r": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "ref_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "search_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "sec": {
+   "mean": 0.086,
+   "min": 0.06,
+   "max": 0.13
+  },
+  "n": 10
+ },
+ "realistic/full": {
+  "reg_max_err_mm": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "det_col_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "det_beam_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_wrong": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "link_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "mark_acc": {
+   "mean": 0.9823,
+   "min": 0.976,
+   "max": 0.994
+  },
+  "mark_acc_labeled": {
+   "mean": 0.9992,
+   "min": 0.9922,
+   "max": 1.0
+  },
+  "type_link_acc": {
+   "mean": 0.9821,
+   "min": 0.9758,
+   "max": 0.994
+  },
+  "conflict_p": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "conflict_r": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "ref_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "search_f1": {
+   "mean": 0.9945,
+   "min": 0.9908,
+   "max": 0.9975
+  },
+  "sec": {
+   "mean": 0.107,
+   "min": 0.08,
+   "max": 0.14
+  },
+  "n": 10
+ },
+ "realistic/greedy_label": {
+  "reg_max_err_mm": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "det_col_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "det_beam_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_wrong": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "link_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "mark_acc": {
+   "mean": 0.9823,
+   "min": 0.976,
+   "max": 0.994
+  },
+  "mark_acc_labeled": {
+   "mean": 0.9992,
+   "min": 0.9922,
+   "max": 1.0
+  },
+  "type_link_acc": {
+   "mean": 0.9821,
+   "min": 0.9758,
+   "max": 0.994
+  },
+  "conflict_p": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "conflict_r": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "ref_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "search_f1": {
+   "mean": 0.9945,
+   "min": 0.9908,
+   "max": 0.9975
+  },
+  "sec": {
+   "mean": 0.089,
+   "min": 0.06,
+   "max": 0.13
+  },
+  "n": 10
+ },
+ "realistic/no_global_refit": {
+  "reg_max_err_mm": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "det_col_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "det_beam_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_wrong": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "link_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "mark_acc": {
+   "mean": 0.9823,
+   "min": 0.976,
+   "max": 0.994
+  },
+  "mark_acc_labeled": {
+   "mean": 0.9992,
+   "min": 0.9922,
+   "max": 1.0
+  },
+  "type_link_acc": {
+   "mean": 0.9821,
+   "min": 0.9758,
+   "max": 0.994
+  },
+  "conflict_p": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "conflict_r": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "ref_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "search_f1": {
+   "mean": 0.9945,
+   "min": 0.9908,
+   "max": 0.9975
+  },
+  "sec": {
+   "mean": 0.097,
+   "min": 0.07,
+   "max": 0.17
+  },
+  "n": 10
+ },
+ "hard/full": {
+  "reg_max_err_mm": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "det_col_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "det_beam_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_wrong": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "link_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "mark_acc": {
+   "mean": 0.9404,
+   "min": 0.9304,
+   "max": 0.9545
+  },
+  "mark_acc_labeled": {
+   "mean": 0.9959,
+   "min": 0.9886,
+   "max": 1.0
+  },
+  "type_link_acc": {
+   "mean": 0.94,
+   "min": 0.9299,
+   "max": 0.9543
+  },
+  "conflict_p": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "conflict_r": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "ref_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "search_f1": {
+   "mean": 0.9762,
+   "min": 0.969,
+   "max": 0.9848
+  },
+  "sec": {
+   "mean": 0.09,
+   "min": 0.06,
+   "max": 0.16
+  },
+  "n": 10
+ },
+ "hard/greedy_label": {
+  "reg_max_err_mm": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "det_col_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "det_beam_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_wrong": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "link_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "mark_acc": {
+   "mean": 0.9404,
+   "min": 0.9304,
+   "max": 0.9545
+  },
+  "mark_acc_labeled": {
+   "mean": 0.9959,
+   "min": 0.9886,
+   "max": 1.0
+  },
+  "type_link_acc": {
+   "mean": 0.94,
+   "min": 0.9299,
+   "max": 0.9543
+  },
+  "conflict_p": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "conflict_r": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "ref_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "search_f1": {
+   "mean": 0.9762,
+   "min": 0.969,
+   "max": 0.9848
+  },
+  "sec": {
+   "mean": 0.097,
+   "min": 0.07,
+   "max": 0.17
+  },
+  "n": 10
+ },
+ "hard/no_global_refit": {
+  "reg_max_err_mm": {
+   "mean": 3850,
+   "min": 0,
+   "max": 38500
+  },
+  "det_col_f1": {
+   "mean": 0.9957,
+   "min": 0.9565,
+   "max": 1.0
+  },
+  "det_beam_f1": {
+   "mean": 0.9972,
+   "min": 0.9722,
+   "max": 1.0
+  },
+  "label_acc": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "label_wrong": {
+   "mean": 0,
+   "min": 0,
+   "max": 0
+  },
+  "link_f1": {
+   "mean": 0.9918,
+   "min": 0.9184,
+   "max": 1.0
+  },
+  "mark_acc": {
+   "mean": 0.9388,
+   "min": 0.9219,
+   "max": 0.9545
+  },
+  "mark_acc_labeled": {
+   "mean": 0.9942,
+   "min": 0.9752,
+   "max": 1.0
+  },
+  "type_link_acc": {
+   "mean": 0.9384,
+   "min": 0.9213,
+   "max": 0.9543
+  },
+  "conflict_p": {
+   "mean": 0.9625,
+   "min": 0.625,
+   "max": 1.0
+  },
+  "conflict_r": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "ref_f1": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "search_f1": {
+   "mean": 0.9721,
+   "min": 0.9304,
+   "max": 0.9848
+  },
+  "sec": {
+   "mean": 0.095,
+   "min": 0.07,
+   "max": 0.16
+  },
+  "n": 10
+ }
+}

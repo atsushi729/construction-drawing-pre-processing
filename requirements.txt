@@ -1,0 +1,5 @@
+pymupdf>=1.24
+scipy
+numpy
+pillow
+pytest

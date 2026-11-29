@@ -1,0 +1,329 @@
+"""解析パイプライン: PDF → シート分類 → 位置合わせ → 部材検出 → 部材グラフ(SQLite)。
+
+マスターデータの考え方
+  instance(部材インスタンス) : 位置キー(種別, 階/レベル, 通り芯...)で一意。符号は属性。
+  appearance(出現)          : 各シート上の検出結果。出典(シート, bbox)・測定寸法・符号・紐付けコストを持つ。
+  type(部材タイプ)           : 柱リスト/梁リストの1セル。(符号, 階/レベル)で一意。
+  fact / conflict            : 図面間の一致・矛盾を上書きせずに記録する。
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import statistics
+from collections import Counter, defaultdict
+
+import numpy as np
+import pymupdf
+from scipy.optimize import linear_sum_assignment
+
+from .detect import associate_labels, detect_elev, detect_plan
+from .extract import MM, classify, load_page, norm_sheet_no, read_title_block
+from .register import level_key, natural_key, refit_with_global, register_elev, register_plan
+from .schedule import parse_schedule
+
+SIZE_TOL = 30  # mm
+
+
+def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_story="below",
+            global_refit=True) -> dict:
+    doc = pymupdf.open(pdf_path)
+    pages = [load_page(p, i) for i, p in enumerate(doc)]
+    sheets = []
+    for pd in pages:
+        info = classify(read_title_block(pd))
+        info["sheet_no"] = norm_sheet_no(info.get("sheet_no")) or f"P{pd.index + 1}"
+        info["page"] = pd.index
+        sheets.append(info)
+
+    conflicts, references, notes = [], [], []
+    regs = {}
+    # 1) 位置合わせ（軸組図を先に処理してレベル体系を得る）
+    for info, pd in zip(sheets, pages):
+        prior = MM / info["scale_den"] if info.get("scale_den") else None
+        if info["kind"] == "elev":
+            regs[info["sheet_no"]] = register_elev(pd, prior)
+        elif info["kind"] == "plan":
+            regs[info["sheet_no"]] = register_plan(pd, prior)
+
+    # 1b) シート間の合意で縮尺を再推定（寸法が欠けた/誤ったシートの救済）
+    pages_by_sn = {i["sheet_no"]: pd for i, pd in zip(sheets, pages)}
+    gl = defaultdict(list)
+    for sn, r in regs.items():
+        for ax in ("x", "y", "u", "z"):
+            m = r.get(ax)
+            if m and m.method == "dims":
+                for l, c in m.coords.items():
+                    gl[l].append(c)
+    gmed = {l: statistics.median(v) for l, v in gl.items()}
+    for sn, r in (regs.items() if global_refit else []):
+        for ax in ("x", "y", "u", "z"):
+            m = r.get(ax)
+            if m:
+                m2, note = refit_with_global(m, pages_by_sn[sn].spans, gmed,
+                                             order_key=level_key if ax == "z" else natural_key)
+                if note:
+                    r[ax] = m2
+                    r.setdefault("issues", []).append(note)
+                    notes.append({"type": "scale_corrected", "sheet": sn, "detail": note})
+
+    level_z = defaultdict(list)
+    for info in sheets:
+        if info["kind"] == "elev" and regs[info["sheet_no"]]["z"]:
+            for n, z in regs[info["sheet_no"]]["z"].coords.items():
+                level_z[n].append(z)
+    level_names = set(level_z) | {i["level"] for i in sheets if i["kind"] == "plan"} | {"1FL"}
+    levels_order = sorted(level_names, key=level_key)
+    level_z = {n: statistics.median(v) for n, v in level_z.items()}
+
+    # 2) 通り芯台帳（シート間で同じ通り芯の座標が一致しているか）
+    grid_obs = defaultdict(list)   # label -> [(sheet, family, coord)]
+    for info in sheets:
+        r = regs.get(info["sheet_no"])
+        if not r:
+            continue
+        if info["kind"] == "plan":
+            for fam, m in (("V", r["x"]), ("H", r["y"])):
+                if m:
+                    for l, c in m.coords.items():
+                        grid_obs[l].append((info["sheet_no"], fam, c))
+    family = {l: Counter(f for _, f, _ in obs).most_common(1)[0][0] for l, obs in grid_obs.items()}
+    grid_coord = {l: statistics.median(c for _, _, c in obs) for l, obs in grid_obs.items()}
+    for info in sheets:
+        r = regs.get(info["sheet_no"])
+        if info["kind"] == "elev" and r and r["u"]:
+            fam = "V" if family.get(info["frame"]) == "H" else "H"
+            for l, c in r["u"].coords.items():
+                grid_obs[l].append((info["sheet_no"], fam, c + (grid_coord.get(r["u"].labels[0], 0))))
+    for l, obs in grid_obs.items():
+        cs = [c for _, _, c in obs]
+        med = statistics.median(cs)
+        for sh, _, c in obs:
+            if abs(c - med) > 50:
+                conflicts.append({"type": "grid_coord_mismatch", "sheet": sh,
+                                  "detail": {"grid": l, "this_sheet_mm": round(c), "median_mm": round(med)}})
+
+    # 3) 部材検出と符号の紐付け
+    apps = []
+    types = []
+    for info, pd in zip(sheets, pages):
+        sn = info["sheet_no"]
+        r = regs.get(sn)
+        members = []
+        if info["kind"] == "plan" and r:
+            li = levels_order.index(info["level"])
+            story = levels_order[li - 1][:-1] if plan_column_story == "below" and li > 0 else info["level"][:-1]
+            members = detect_plan(pd, r, info["level"], story)
+        elif info["kind"] == "elev" and r:
+            fam_axis = "X" if family.get(info["frame"], "H" if info["frame"].startswith("Y") else "V") == "H" else "Y"
+            members = detect_elev(pd, r, info["frame"], fam_axis, levels_order)
+        elif info["kind"] in ("col_list", "beam_list"):
+            for t in parse_schedule(pd, "column" if info["kind"] == "col_list" else "beam"):
+                t["sheet"] = sn
+                types.append(t)
+        if members:
+            associate_labels(members, pd, method=assoc_method)
+        for k, m in enumerate(members):
+            g = _global_xy(m, info, grid_coord, family)
+            apps.append({"id": f"{sn}#{k}", "sheet": sn, "page": info["page"], "kind": m.kind,
+                         "key": m.key, "floor": m.floor, "bbox": [round(v, 2) for v in m.bbox],
+                         "center": m.center_mm, "xy": g, "measured": m.measured, "label": m.label,
+                         "label_bbox": m.label_bbox, "assoc_cost_mm": m.assoc_cost_mm})
+        # 位置合わせで見つかった問題
+        if r:
+            for ax in ("x", "y", "u", "z"):
+                m = r.get(ax)
+                for iss in (m.issues if m else []):
+                    if iss["type"] == "dim_text_inconsistent":
+                        conflicts.append({"type": "dim_text_inconsistent", "sheet": sn, "detail": iss,
+                                          "evidence": [{"sheet": sn, "bbox": iss["bbox"]}]})
+            for c, top, bot in r["callouts"]:
+                references.append({"sheet": sn, "bbox": [c.cx - c.r, c.cy - c.r, c.cx + c.r, c.cy + c.r],
+                                   "detail": top, "target_raw": bot, "target": norm_sheet_no(bot)})
+
+    # 4) ページ間マッチング（位置キーの結合 → キー無しは幾何でハンガリアン）
+    instances = build_instances(apps)
+
+    # 5) 符号の合議・リストとの結合・寸法照合
+    tindex = {(t["kind"], t["mark"], t["floor"]): t for t in types}
+    by_id = {a["id"]: a for a in apps}
+    for inst in instances.values():
+        labs = [(by_id[a]["label"], by_id[a]["sheet"]) for a in inst["apps"] if by_id[a]["label"]]
+        cnt = Counter(l for l, _ in labs)
+        if not cnt:
+            inst["mark"], inst["mark_state"] = None, "missing"
+        elif len(cnt) == 1:
+            inst["mark"] = next(iter(cnt))
+            inst["mark_state"] = "verified" if len(labs) >= 2 else "single_source"
+        else:
+            (top, n1), (_, n2) = cnt.most_common(2)
+            inst["mark"] = top if n1 > n2 else None
+            inst["mark_state"] = "conflict"
+            conflicts.append({"type": "mark_mismatch", "instance": inst["id"],
+                              "detail": {"labels": dict(cnt)},
+                              "evidence": [{"sheet": by_id[a]["sheet"], "bbox": by_id[a]["bbox"], "label": by_id[a]["label"]}
+                                           for a in inst["apps"]]})
+        t = tindex.get((inst["kind"], inst["mark"], inst["floor"])) if inst["mark"] else None
+        inst["type"] = {k: t[k] for k in ("mark", "floor", "B", "D", "sheet")} if t else None
+        if inst["mark"] and not t:
+            conflicts.append({"type": "undefined_mark", "instance": inst["id"],
+                              "detail": {"mark": inst["mark"], "floor": inst["floor"]},
+                              "evidence": [{"sheet": by_id[a]["sheet"], "bbox": by_id[a]["bbox"]} for a in inst["apps"]]})
+        if t:
+            for a in inst["apps"]:
+                ap = by_id[a]
+                for dim, val in ap["measured"].items():
+                    ref = t.get(dim)
+                    if ref and abs(val - ref) > SIZE_TOL:
+                        conflicts.append({"type": "size_mismatch", "instance": inst["id"], "sheet": ap["sheet"],
+                                          "detail": {"dim": dim, "drawn_mm": val, "list_mm": ref, "list_sheet": t["sheet"]},
+                                          "evidence": [{"sheet": ap["sheet"], "bbox": ap["bbox"]},
+                                                       {"sheet": t["sheet"], "bbox": t["bbox"]}]})
+
+    # 6) 図面参照の解決
+    sheet_nos = {s["sheet_no"] for s in sheets}
+    for ref in references:
+        ref["state"] = "resolved" if ref["target"] in sheet_nos else "broken"
+        if ref["state"] == "broken":
+            conflicts.append({"type": "broken_reference", "sheet": ref["sheet"],
+                              "detail": {"target": ref["target_raw"]},
+                              "evidence": [{"sheet": ref["sheet"], "bbox": ref["bbox"]}]})
+
+    result = {"sheets": sheets, "levels": levels_order, "level_z": level_z, "grids": grid_coord,
+              "grid_family": family, "appearances": apps, "instances": instances, "types": types,
+              "references": references, "conflicts": conflicts, "notes": notes,
+              "registration": {sn: _reg_summary(r) for sn, r in regs.items()}}
+    save_db(result, db_path)
+    return result
+
+
+def _reg_summary(r):
+    out = {}
+    for ax in ("x", "y", "u", "z"):
+        m = r.get(ax)
+        if m:
+            out[ax] = {"method": m.method, "scale_den": round(MM / m.s, 1), "residual_mm": round(m.residual_mm, 1),
+                       "coords": {k: round(v) for k, v in m.coords.items()}}
+    return out
+
+
+def _global_xy(m, info, grid_coord, family):
+    """出現を建物の平面座標(X,Y)に置く（キー無しの照合用）。"""
+    c = m.center_mm
+    if "X" in c:
+        return {"X": c["X"], "Y": c["Y"]}
+    fc = grid_coord.get(info.get("frame"))
+    if fc is None:
+        return None
+    if family.get(info["frame"]) == "H":
+        return {"X": c["U"], "Y": fc}
+    return {"X": fc, "Y": c["U"]}
+
+
+def build_instances(apps):
+    instances = {}
+    unresolved = []
+    for a in apps:
+        if a["key"] and all(a["key"]):
+            iid = "|".join(a["key"])
+            inst = instances.setdefault(iid, {"id": iid, "kind": a["kind"], "floor": a["floor"],
+                                              "key": list(a["key"]), "apps": [], "how": defaultdict(int)})
+            inst["apps"].append(a["id"])
+            inst["how"]["key"] += 1
+        else:
+            unresolved.append(a)
+    # キーが作れなかった出現は、同じ種別・階の部材と平面距離でハンガリアン照合
+    groups = defaultdict(list)
+    for a in unresolved:
+        groups[(a["kind"], a["floor"])].append(a)
+    for (kind, floor), aps in groups.items():
+        cands = [i for i in instances.values() if i["kind"] == kind and i["floor"] == floor]
+        pos = {i["id"]: _inst_xy(i, apps) for i in cands}
+        cands = [i for i in cands if pos[i["id"]]]
+        if cands:
+            C = np.full((len(aps), len(cands)), 1e6)
+            for r, a in enumerate(aps):
+                for c, i in enumerate(cands):
+                    if a["xy"]:
+                        d = ((a["xy"]["X"] - pos[i["id"]][0]) ** 2 + (a["xy"]["Y"] - pos[i["id"]][1]) ** 2) ** 0.5
+                        if d < 500:
+                            C[r, c] = d
+            rows, cols = linear_sum_assignment(C)
+            matched = set()
+            for r, c in zip(rows, cols):
+                if C[r, c] < 1e6:
+                    cands[c]["apps"].append(aps[r]["id"])
+                    cands[c]["how"]["geometry"] += 1
+                    matched.add(r)
+            aps = [a for k, a in enumerate(aps) if k not in matched]
+        for a in aps:
+            iid = f"{kind}|{floor}|?{a['id']}"
+            instances[iid] = {"id": iid, "kind": kind, "floor": floor, "key": None, "apps": [a["id"]],
+                              "how": defaultdict(int, {"unresolved": 1})}
+    for i in instances.values():
+        i["how"] = dict(i["how"])
+    return instances
+
+
+def _inst_xy(inst, apps):
+    by = {a["id"]: a for a in apps}
+    pts = [by[a]["xy"] for a in inst["apps"] if by[a]["xy"]]
+    if not pts:
+        return None
+    return (statistics.mean(p["X"] for p in pts), statistics.mean(p["Y"] for p in pts))
+
+
+# --------------------------------------------------------------------------- SQLite
+
+SCHEMA = """
+CREATE TABLE sheets(sheet_no TEXT PRIMARY KEY, page INT, title TEXT, kind TEXT, level TEXT, frame TEXT, scale_den INT);
+CREATE TABLE grids(label TEXT PRIMARY KEY, family TEXT, coord_mm REAL);
+CREATE TABLE instances(id TEXT PRIMARY KEY, kind TEXT, floor TEXT, key_json TEXT, mark TEXT, mark_state TEXT,
+                       type_json TEXT, how_json TEXT);
+CREATE TABLE appearances(id TEXT PRIMARY KEY, instance_id TEXT, sheet_no TEXT, page INT, kind TEXT, bbox_json TEXT,
+                         label TEXT, label_bbox_json TEXT, assoc_cost_mm REAL, measured_json TEXT, center_json TEXT);
+CREATE TABLE types(id INTEGER PRIMARY KEY, kind TEXT, mark TEXT, floor TEXT, B INT, D INT, notes_json TEXT,
+                   sheet_no TEXT, bbox_json TEXT);
+CREATE TABLE refs(id INTEGER PRIMARY KEY, sheet_no TEXT, bbox_json TEXT, detail TEXT, target TEXT, state TEXT);
+CREATE TABLE conflicts(id INTEGER PRIMARY KEY, type TEXT, instance_id TEXT, sheet_no TEXT, detail_json TEXT,
+                       evidence_json TEXT);
+CREATE INDEX ix_app_inst ON appearances(instance_id);
+CREATE INDEX ix_app_sheet ON appearances(sheet_no);
+CREATE INDEX ix_inst_mark ON instances(mark);
+"""
+
+
+def save_db(res, path):
+    import os
+    if os.path.exists(path):
+        os.remove(path)
+    con = sqlite3.connect(path)
+    con.executescript(SCHEMA)
+    J = lambda o: json.dumps(o, ensure_ascii=False)
+    for s in res["sheets"]:
+        con.execute("INSERT OR REPLACE INTO sheets VALUES(?,?,?,?,?,?,?)",
+                    (s["sheet_no"], s["page"], s["title"], s["kind"], s.get("level"), s.get("frame"), s.get("scale_den")))
+    for l, c in res["grids"].items():
+        con.execute("INSERT INTO grids VALUES(?,?,?)", (l, res["grid_family"].get(l), c))
+    a2i = {}
+    for inst in res["instances"].values():
+        con.execute("INSERT INTO instances VALUES(?,?,?,?,?,?,?,?)",
+                    (inst["id"], inst["kind"], inst["floor"], J(inst["key"]), inst.get("mark"), inst.get("mark_state"),
+                     J(inst.get("type")), J(inst["how"])))
+        for a in inst["apps"]:
+            a2i[a] = inst["id"]
+    for a in res["appearances"]:
+        con.execute("INSERT INTO appearances VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (a["id"], a2i.get(a["id"]), a["sheet"], a["page"], a["kind"], J(a["bbox"]), a["label"],
+                     J(a["label_bbox"]), a["assoc_cost_mm"], J(a["measured"]), J(a["center"])))
+    for t in res["types"]:
+        con.execute("INSERT INTO types(kind,mark,floor,B,D,notes_json,sheet_no,bbox_json) VALUES(?,?,?,?,?,?,?,?)",
+                    (t["kind"], t["mark"], t["floor"], t["B"], t["D"], J(t["notes"]), t["sheet"], J(t["bbox"])))
+    for r in res["references"]:
+        con.execute("INSERT INTO refs(sheet_no,bbox_json,detail,target,state) VALUES(?,?,?,?,?)",
+                    (r["sheet"], J(r["bbox"]), r["detail"], r["target"], r["state"]))
+    for c in res["conflicts"]:
+        con.execute("INSERT INTO conflicts(type,instance_id,sheet_no,detail_json,evidence_json) VALUES(?,?,?,?,?)",
+                    (c["type"], c.get("instance"), c.get("sheet"), J(c.get("detail")), J(c.get("evidence"))))
+    con.commit()
+    con.close()
