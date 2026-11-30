@@ -1,0 +1,451 @@
+% drawmatch PoC 技術レポート
+% ビルド: cd report && latexmk -lualatex report.tex
+\documentclass[a4paper,11pt]{ltjsarticle}
+
+\usepackage[haranoaji]{luatexja-preset}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage{geometry}
+\geometry{margin=25mm}
+
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,frame=single,breaklines=true}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{構造図PDFにおけるページ間部材マッチングの検証\\
+\large drawmatch PoC 技術レポート}
+\date{2026年11月29日}
+\author{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+RC造の構造図セット（柱リスト・梁リスト・各階伏図・各通り軸組図）をベクターPDFのまま読み、
+ページをまたいで同じ柱・梁を対応付け、符号・位置・シートから検索できる部材グラフ（SQLite）を作るPoC
+「drawmatch」を実装した。
+部材を符号ではなく\textbf{位置キー}（階・通り芯）で一意に定め、符号は各シートの出現から合議する属性として扱う。
+正解付きの合成図面セットを3つのノイズ条件で各10セット生成して評価した。
+最も厳しい条件（符号欠落25\%、寸法欠落25\%、縮尺空欄40\%など）でも、
+ページ間リンクF1は1.000、符号の誤紐付けは0件、注入した矛盾5種の検出は適合率・再現率とも1.000だった。
+精度を支えたのは位置合わせの頑健化（寸法と縮尺の自己整合、シート間合意による縮尺補正）と、
+符号紐付けのコスト設計である。割り当てアルゴリズム（ハンガリアン法と貪欲法）の違いは結果に表れなかった。
+ただし、合成図面の作図規約と解析側の前提を同じ設計者が作っているため、この評価は楽観的である。
+実図面での検証が次の課題となる。
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+%======================================================================
+\section{背景と目的}
+
+構造図は、同じ部材を複数のシートに描く。たとえば2階のX2・Y2通りの柱は、
+3階伏図（下階の柱として）、Y2通り軸組図、X2通り軸組図に現れ、その断面寸法と配筋は柱リストに書かれる。
+図面を読み解く作業や整合チェックでは、これらの出現を人が頭の中で対応付けている。
+
+本PoCでは、この対応付けを自動化できるかを確かめた。検証項目は次の2点である。
+\begin{enumerate}
+  \item ページをまたいで、同じ部材の出現を正しく対応付けられるか
+  \item 符号・位置・シートを指定して、部材とその全出現箇所を検索できるか
+\end{enumerate}
+副次的に、図面間の矛盾（符号違い・寸法違い・未定義符号・寸法誤記・参照切れ）を検出できるかも評価した。
+
+%======================================================================
+\section{アプローチ}
+
+\subsection{基本方針}
+\begin{itemize}
+  \item \textbf{ベクターPDFを直接読む}：OCRや画像認識は使わない。PyMuPDFでPDFの描画命令（線・円・矩形）と文字を取り出し、
+    それらの幾何関係から通り芯・部材・符号を解釈する。
+  \item \textbf{部材を位置で同定する}：符号は書き落としや誤記がありうるため、部材の同一性の根拠にしない。
+    通り芯で表した位置を主キーにし、符号は出現ごとに観測される属性とする。
+  \item \textbf{矛盾を上書きしない}：シート間で値が食い違ったら、どちらかを正とせず、根拠（シートとbbox）付きで記録する。
+  \item \textbf{合成データで定量評価する}：実図面には正解がないため、正解データ付きの合成図面セットを生成して精度を測る。
+\end{itemize}
+
+\subsection{データモデル}
+表\ref{tab:model}の4層で部材グラフを表す。
+
+\begin{table}[htbp]
+\centering
+\caption{部材グラフのデータモデル}\label{tab:model}
+\begin{tabularx}{\linewidth}{lL}
+\toprule
+層 & 内容 \\
+\midrule
+部材インスタンス & 位置キーで一意。柱は（階, X通り, Y通り）、大梁は（レベル, 通り, 始点通り, 終点通り）、
+  小梁は（レベル, 区画 \code{X1\textasciitilde X2}, 始点, 終点）。符号は属性で、合議の状態
+  （verified / single\_source / conflict / missing）を持つ。\\
+出現 & 各シート上の検出結果。シート、bbox、図面から測った寸法、符号、紐付けコストを持つ。\\
+タイプ & 柱リスト・梁リストの1セル。（符号, 階）で一意。B×Dと配筋メモを持つ。\\
+矛盾 & mark\_mismatch / size\_mismatch / undefined\_mark / dim\_text\_inconsistent /
+  broken\_reference / grid\_coord\_mismatch。根拠を添えて記録する。\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+符号をキーに含めないことで、あるシートで符号が書き落とされていても、別シートの符号で補える。
+逆に、シートごとに符号が割れれば、それ自体を矛盾として検出できる。
+
+%======================================================================
+\section{システム構成}
+
+\subsection{処理の流れ}
+図\ref{fig:pipeline}に処理の流れを示す。図\ref{fig:input}は入力図面の例である。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm and 8mm,
+  box/.style={draw, rounded corners, align=center, minimum width=44mm, minimum height=8mm, font=\small},
+  arr/.style={-{Stealth}, thick}]
+\node[box] (a) {PDF図面};
+\node[box, below=of a] (b) {文字・線・円・矩形の抽出};
+\node[box, below=of b] (c) {表題欄によるシート分類};
+\node[box, below=of c] (d) {通り芯・寸法による位置合わせ\\シート間合意による縮尺補正};
+\node[box, below left=of d, xshift=18mm] (e) {柱・梁の検出\\符号の紐付け};
+\node[box, below right=of d, xshift=-18mm] (f) {柱・梁リストの読み取り};
+\node[box, below=of e] (g) {位置キーによる\\ページ間マッチング};
+\node[box] (h) at ($(d |- g)+(0,-14mm)$) {符号の合議・リスト結合\\寸法照合・参照解決};
+\node[box, below=of h] (i) {SQLiteに保存};
+\node[box, below=of i] (j) {検索・HTMLレポート};
+\draw[arr] (a)--(b); \draw[arr] (b)--(c); \draw[arr] (c)--(d);
+\draw[arr] (d)--(e); \draw[arr] (d)--(f); \draw[arr] (e)--(g);
+\draw[arr] (g)--(h); \draw[arr] (f)|-(h); \draw[arr] (h)--(i); \draw[arr] (i)--(j);
+\end{tikzpicture}
+\caption{解析パイプライン}\label{fig:pipeline}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{minipage}{0.55\linewidth}\centering
+  \includegraphics[width=\linewidth]{figures/plan-crop.png}\\
+  \small (a) 伏図：通り芯・柱・梁と符号
+\end{minipage}\hfill
+\begin{minipage}{0.4\linewidth}\centering
+  \includegraphics[width=\linewidth]{figures/member-list-crop.png}\\
+  \small (b) 柱リスト：符号ごとの断面・配筋
+\end{minipage}
+\caption{入力図面の例（合成図面の切り出し。(a)は抽出要素を色枠で重ねたもの）}\label{fig:input}
+\end{figure}
+
+\subsection{モジュール構成}
+実装はPython約2,400行で、依存はPyMuPDF・SciPy・NumPy・Pillowのみである（表\ref{tab:modules}）。
+
+\begin{table}[htbp]
+\centering
+\caption{モジュール構成}\label{tab:modules}
+\begin{tabularx}{\linewidth}{lrL}
+\toprule
+ファイル & 行数 & 役割 \\
+\midrule
+\code{extract.py} & 218 & PDFから文字・線・円・矩形を抽出。表題欄の読み取りとシート分類 \\
+\code{register.py} & 257 & 通り芯・レベル・寸法による位置合わせ、シート間合意による縮尺補正 \\
+\code{detect.py} & 223 & 柱・梁の検出、符号の紐付け \\
+\code{schedule.py} & 49 & 柱リスト・梁リストの表の読み取り \\
+\code{pipeline.py} & 329 & 全体の処理、ページ間マッチング、矛盾検出、SQLite保存 \\
+\code{search.py} & 124 & 符号・位置・シートによる検索 \\
+\code{report.py} & 141 & 切り抜き画像付きHTMLレポート \\
+\code{generator.py} & 673 & 合成図面セットと正解データの生成（ノイズ・矛盾の注入） \\
+\code{evaluate.py} & 185 & 正解データとの照合 \\
+\code{run\_experiments.py} & 99 & 条件×シードの評価 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{保存形式と検索}
+結果はSQLiteの7テーブル（\code{sheets}, \code{grids}, \code{instances}, \code{appearances},
+\code{types}, \code{refs}, \code{conflicts}）に保存する。
+検索は入力の形から種類を判別する。
+\begin{itemize}
+  \item 符号：\code{C3 2F} → 符号C3の2階の部材と全出現箇所
+  \item 柱の位置：\code{2F X2 Y2} → その柱の全出現箇所とリスト定義
+  \item 梁の位置：\code{3FL Y1 X1-X2}
+  \item シート：\code{S-05} → 部材数、参照の出入り、部材を共有するシート
+\end{itemize}
+全文検索（BM25）や自然文検索は実装していない。
+
+%======================================================================
+\section{処理の詳細}
+
+\subsection{抽出とシート分類}
+文字はNFKC正規化（全角→半角）し、CAD出力で生じる字間スペース（\code{C 1}→\code{C1}）を除き、
+同じ行で字間程度の隙間しかない文字片を結合する。縦書きかどうかも記録する。
+図形は、ベジェ曲線だけでできた正方形に近いパスを円、破線を通り芯・レベル線の候補、塗り矩形を柱の候補とする。
+
+シートは、表題欄の「図面名称」「図番」「縮尺」のラベルの右隣にある値を近い順に見て、
+値の形式に合う最初のものを採用する。図名（「2階伏図」「Y1通り軸組図」など）から種類を決め、
+図番の表記揺れ（\code{S03}, \code{S.03}, \code{S－03}）は\code{S-03}に揃える。
+
+\subsection{位置合わせ}
+中に1文字だけ入った円のうち、文字が通り芯名の形のものを通り芯符号とし、端点が円に接する破線を通り芯とする。
+2文字入った円は詳細呼出し記号（上段が詳細番号、下段が参照先図番）として別に記録する。
+
+各軸について、紙面座標$p$と建物座標$c$（mm）の関係を
+\begin{equation}
+  p = a + \sigma\, s\, c \qquad (\sigma \in \{+1,-1\})
+\end{equation}
+とおき、縮尺$s$（pt/mm）と原点$a$を推定する。隣り合う通り芯の間にある3〜6桁の数字を寸法候補とし、
+「紙面間隔÷寸法値」がシート内で一定になる候補を採用する。表題欄に縮尺があればそれを事前値とし、
+なければ多数決で決める（同数なら1/100, 1/150などの標準縮尺に近い方を優先）。
+寸法列の行に並ばない文字（全体寸法など）は区間寸法とみなさない。
+寸法と幾何が食い違う区間は\code{dim\_text\_inconsistent}として記録し、座標は幾何側の値で補う。
+
+\subsection{シート間の合意による縮尺補正}
+寸法から縮尺を決められたシートの通り芯座標を集め、中央値を合意座標とする。
+各シートの紙面位置と合意座標の最小二乗で縮尺を求め直し、元の推定と1\%を超えてずれるシートは、
+この値を事前値として再推定する。さらに、同じ通り芯の座標が中央値から50mmを超えてずれたシートは
+\code{grid\_coord\_mismatch}とする。
+
+\subsection{部材検出}
+\begin{table}[htbp]
+\centering
+\caption{部材検出の規則}\label{tab:detect}
+\begin{tabularx}{\linewidth}{lLL}
+\toprule
+図 & 柱 & 梁 \\
+\midrule
+伏図 & 塗り矩形（実寸200〜1600mm角） & 平行な実線2本（間隔150〜900mm、長さ1000mm以上）\\
+軸組図 & 縦長の塗り矩形 & 横長の塗り矩形 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+検出した部材の中心を建物座標に変換し、最寄りの通り芯（許容400mm）から位置キーを作る。
+伏図に描かれた柱は下階の柱とみなす（オプションで同じ階に切替可能）。
+
+\subsection{符号の紐付け}
+符号文字（\code{C1}, \code{G2}, \code{B1}など）を、種別ごとにハンガリアン法で部材に1対1で割り当てる。
+符号$\ell$と部材$m$のコストは
+\begin{equation}
+  \mathrm{cost}(\ell, m) = d(\ell, m') + 6\,[\text{G/B慣習に反する}] + 1.5\,[\text{文字と梁の向きが不一致}]
+\end{equation}
+（単位は紙面上のmm）とし、9mmを超える組は割り当てない。$m'$は梁の両端15\%を除いた中央部である。
+G（大梁）は通り芯上、B（小梁）は通り芯外という慣習に合わない組に罰則を与える。
+向きの罰則は、縦書き符号を使うシートでのみ有効にする。
+
+\subsection{ページ間マッチングと照合}
+同じ位置キーの出現を1つの部材インスタンスにまとめる。キーを作れない出現は、
+同じ種別・階のインスタンスと平面距離（500mm以内）でハンガリアン法により割り当てる。
+
+インスタンスごとに、出現の符号を多数決で合議し、割れたら\code{mark\_mismatch}とする。
+（種別, 符号, 階）でリストのタイプと結合し、なければ\code{undefined\_mark}とする。
+図面から測った寸法とリストのB・Dの差が30mmを超えたら\code{size\_mismatch}とする。
+最後に、詳細呼出し記号の参照先図番が図面セット内にあるかを確かめ、なければ\code{broken\_reference}とする。
+
+%======================================================================
+\section{評価方法}
+
+\subsection{合成図面セット}
+生成器は乱数シードから建物（X通り4〜5本、Y通り3〜4本、3〜4階建て、スパン6000〜8000mm、
+確率40\%で小梁を配置）を作り、A3横のベクターPDFとして柱リスト・梁リスト・各階伏図・各通り軸組図を描く。
+1セットは12〜15ページ、部材インスタンス92〜227個、出現215〜511個である。ページ順はシャッフルする。
+正解データには、各部材の符号、各シート上の出現bbox、描かれた符号、注入した矛盾が入る。
+
+\subsection{ノイズ条件}
+表\ref{tab:noise}の3条件を用意した。どの条件でも、矛盾5種
+（size\_mismatch, mark\_mismatch, undefined\_mark, broken\_reference, dim\_text\_inconsistent）を1件ずつ注入する。
+
+\begin{table}[htbp]
+\centering
+\caption{ノイズ条件}\label{tab:noise}
+\begin{tabular}{lccc}
+\toprule
+項目 & clean & realistic & hard \\
+\midrule
+符号の書き落とし & 0\% & 10\% & 25\% \\
+符号位置のばらつき（紙面, 標準偏差） & 0.5mm & 1.0mm & 1.6mm \\
+柱・梁の偏心（最大） & 0 & 100mm & 250mm \\
+伏図の縮尺 & 1/100, 1/150 & 1/100〜1/200 & 1/100〜1/200 \\
+符号の文字分割出力 & 0\% & 30\% & 50\% \\
+Y方向梁符号の縦書き & なし & あり & あり \\
+区間寸法の書き落とし & 0\% & 10\% & 25\% \\
+表題欄の縮尺空欄 & 0\% & 20\% & 40\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{評価指標}
+予測と正解の出現は、シート・種別ごとにbboxのIoUでハンガリアン照合（IoU 0.5以上）してから比較する。
+\begin{itemize}
+  \item \textbf{検出F1}：柱・梁の出現の検出精度
+  \item \textbf{符号紐付け正解率}：正解で符号が描かれた出現のうち、正しい符号が付いた割合
+  \item \textbf{ページ間リンクF1}：同じ部材の出現ペアを、同じインスタンスにまとめられたか
+  \item \textbf{部材符号正解率}：合議後の符号が正しいインスタンスの割合。
+    「*」付きは、いずれかのシートに符号が描かれた部材に限ったもの
+  \item \textbf{リスト結合正解率}：インスタンスが正しいタイプ（符号, 階）に結合された割合
+  \item \textbf{矛盾検出の適合率・再現率}、\textbf{図面参照F1}、\textbf{符号検索F1}
+\end{itemize}
+
+比較実験として、符号紐付けを貪欲法に替えたもの（greedy）と、シート間の縮尺補正を外したもの（no refit）を
+realisticとhardで実行した。各条件10シードである。
+
+%======================================================================
+\section{結果}
+
+表\ref{tab:result}に結果を示す（10シードの平均、括弧内は最小値）。
+本レポート作成時に\code{run\_experiments.py --seeds 10}を再実行し、リポジトリの\code{sample/summary.json}と
+同じ値になることを確認した。回帰テスト（\code{pytest}、3件）もすべて通った。
+
+\begin{table}[htbp]
+\centering
+\caption{評価結果（10シードの平均、括弧内は最小値）}\label{tab:result}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lccccccc}
+\toprule
+条件 & リンクF1 & 符号紐付け & 部材符号* & 部材符号 & 矛盾P & 矛盾R & 検索F1 \\
+\midrule
+clean & 1.000 (1.000) & 1.000 (0.997) & 1.000 (1.000) & 1.000 (1.000) & 1.000 & 1.000 & 1.000 (1.000) \\
+realistic & 1.000 (1.000) & 1.000 (1.000) & 0.999 (0.992) & 0.982 (0.976) & 1.000 & 1.000 & 0.995 (0.991) \\
+\quad greedy & 1.000 (1.000) & 1.000 (1.000) & 0.999 (0.992) & 0.982 (0.976) & 1.000 & 1.000 & 0.995 (0.991) \\
+\quad no refit & 1.000 (1.000) & 1.000 (1.000) & 0.999 (0.992) & 0.982 (0.976) & 1.000 & 1.000 & 0.995 (0.991) \\
+hard & 1.000 (1.000) & 1.000 (1.000) & 0.996 (0.989) & 0.940 (0.930) & 1.000 & 1.000 & 0.976 (0.969) \\
+\quad greedy & 1.000 (1.000) & 1.000 (1.000) & 0.996 (0.989) & 0.940 (0.930) & 1.000 & 1.000 & 0.976 (0.969) \\
+\quad no refit & 0.992 (0.918) & 1.000 (1.000) & 0.994 (0.975) & 0.939 (0.922) & 0.963 (0.625) & 1.000 & 0.972 (0.930) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+その他の指標は次のとおりである。
+\begin{itemize}
+  \item シート分類の正解率は全条件・全シードで1.000、通り芯・レベル座標の最大誤差は0mm（no refitの1件を除く）。
+  \item 柱・梁の検出F1、図面参照F1は、no refitのhardを除きすべて1.000。
+  \item 誤った符号の紐付け（wrong + spurious）は、全条件で0件。
+  \item 処理時間は1セットあたり約0.09〜0.11秒。
+\end{itemize}
+
+%======================================================================
+\section{わかったこと}
+
+\subsection{位置キーによる同定で、ページ間の対応付けはほぼ解ける}
+全条件・全シードで、部材インスタンスはすべて位置キーで結合された。
+キーが作れない出現を幾何距離で割り当てる予備の処理は、一度も使われなかった。
+位置合わせが正しければ、偏心250mm程度は最寄りの通り芯への丸め（許容400mm）で吸収できる。
+つまり、ページ間マッチングの精度は\textbf{位置合わせの精度でほぼ決まる}。
+
+\subsection{符号をキーから外すと、書き落としを補える}
+いずれかのシートに符号が描かれていれば、書き落とされたシートの出現も正しい符号を得た。
+一部のシートで符号が欠けた部材の復元数は、realisticで297件中296件、hardで643件中638件である。
+部材符号の正解率（全部材）がhardで0.940にとどまるのは、全シートで符号が書き落とされた部材
+（hardで約5.6\%、realisticで約1.7\%）が原理上復元できないためである。
+符号検索F1とリスト結合正解率の低下も、主にこの部材による。
+
+\subsection{効いたのは割り当て手法ではなくコスト設計}
+ハンガリアン法と貪欲法で、すべての指標が一致した。開発中に見つかった誤紐付け
+（小梁の符号が欠けて、近くの大梁の符号が割り当てられるなど）を解消したのは、
+梁端部の除外、G/B慣習の罰則、文字の向きの罰則というコストの設計だった。
+符号の配置に強い競合がない図面では、割り当てアルゴリズムより、何を距離とみなすかが重要である。
+
+\subsection{縮尺はシート間の合意で補正する必要がある}
+シート間の縮尺補正は、30セット中1セット（hard、シード1）だけで効いたが、外すと被害は大きい。
+このセットでは、伏図S-05の表題欄に縮尺がなく、X方向の寸法が欠けたうえに誤記もあったため、
+X方向の縮尺を1/550と誤推定した（正しくは1/200）。その結果、
+\begin{itemize}
+  \item 通り芯座標の誤差が最大38,500mmに達し、柱・梁の検出F1が0.957 / 0.972に低下した
+  \item ページ間リンクF1が0.918に低下した
+  \item 誤ったsize\_mismatch 2件とgrid\_coord\_mismatch 1件を出し、矛盾検出の適合率が0.625に低下した
+\end{itemize}
+補正ありでは、他シートで合意した通り芯座標から縮尺を1/200に求め直し、すべての指標が1.000に戻った。
+1枚のシートの縮尺の誤りが、検出・マッチング・矛盾検出のすべてに波及する。
+位置合わせは、シート単体ではなく図面セット全体で解くべき問題である。
+
+\subsection{開発中に見つかった失敗と対処}
+\begin{table}[htbp]
+\centering
+\caption{開発中に見つかった失敗と対処}\label{tab:fix}
+\small
+\begin{tabularx}{\linewidth}{LLL}
+\toprule
+症状 & 原因 & 対処 \\
+\midrule
+「C 1」が符号として認識されない & CAD出力風の字間で、抽出結果にスペースが入る & NFKC正規化、字間スペースの除去、文字片の結合 \\
+シート分類の失敗 & 図面が表題欄に食い込み、通り芯符号「X5」を図面名称として読んだ & 表題欄の値の形式を検証する \\
+1シートの縮尺が5\%ずれ、寸法照合の誤検出が16件 & 寸法が欠けたうえに1つが誤記で、多数決が誤った & 表題欄の縮尺と他シートとの合意を優先し、寸法の誤記は矛盾として記録 \\
+全体寸法が区間寸法の誤記として誤検出された & 区間寸法が欠けた区間に全体寸法の文字があった & 寸法列の行に並ぶ文字だけをその区間の寸法とみなす \\
+小梁に大梁の符号が付いた & 小梁の符号が欠け、近くの大梁の符号が割り当てられた & 梁端部の除外とG/B慣習の罰則 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+失敗の多くは、部材の検出ではなく\textbf{文字の読み取りと縮尺の推定}で起きた。
+実図面でも、まずこの2つが崩れると予想する。
+
+%======================================================================
+\section{限界}
+
+\begin{enumerate}
+  \item \textbf{評価が楽観的である}：合成図面の作図規約と解析側の前提を同じ設計者が作っている。
+    実図面での精度は表\ref{tab:result}より下がる前提で読む必要がある。
+  \item \textbf{ベクターPDFだけが対象}：スキャンしたラスターPDFには、OCRと線分検出の前処理が別途必要である。
+  \item \textbf{作図表現の前提}：柱は塗り矩形、伏図の梁は2本線、通り芯は円の符号と一点鎖線、
+    表題欄は「図面名称・図番・縮尺」のラベルを前提とする。ハッチングの柱、1本線の梁、
+    1枚に複数の図が載ったシート、回転したシートには対応していない。
+  \item \textbf{リストの形式}：「符号が列、階が行、セルにB×D」の形式だけを読む。
+    断面図付きのリストや、階を範囲で書いたもの（例：2〜4階）は未対応である。
+  \item \textbf{扱う部材}：柱・大梁・小梁と詳細呼出し記号だけを扱う。壁、スラブ、基礎、意匠図、設備図は対象外である。
+  \item \textbf{予備のマッチング処理が未検証}：幾何距離による割り当ては評価中に一度も使われておらず、
+    その精度は測れていない。
+\end{enumerate}
+
+%======================================================================
+\section{今後の課題}
+
+\begin{enumerate}
+  \item \textbf{実図面での検証}：構造図1物件分のベクターPDFを解析し、HTMLレポートで全シートの分類と位置合わせを確認する。
+    失敗したシートは、表題欄の様式、柱の表現、梁の表現のどれが前提と違うかを調べ、
+    \code{extract.py}・\code{detect.py}を合わせる。
+  \item \textbf{小規模な正解データの作成}：数十部材分の正解を手で作り、ページ間リンクと符号の精度を実図面で測る。
+  \item \textbf{表現の多様性への対応}：ハッチングの柱、1本線の梁、複数図のシート、範囲表記のリストへの対応。
+  \item \textbf{曖昧な判定を人に回す仕組み}：紐付けコストや合議の状態（single\_source, conflict）を使い、
+    確信度の低い結果をレビューに回す。
+\end{enumerate}
+
+%======================================================================
+\section*{付録A：再現手順}
+\begin{lstlisting}
+uv sync
+uv run python -m drawmatch generate out/set.pdf out/gt.json --seed 1 --noise realistic
+uv run python -m drawmatch analyze out/set.pdf out/graph.db --gt out/gt.json --report out/report.html
+uv run python run_experiments.py --seeds 10 --out out/experiments
+uv run pytest -q tests
+\end{lstlisting}
+処理の各段階は\code{notebooks/walkthrough.ipynb}で図と中間結果を見ながら追える。
+
+%======================================================================
+\section*{参考文献}
+\addcontentsline{toc}{section}{参考文献}
+以下は、PoCの設計で考え方を取り入れた文献である（初版READMEの記載による）。
+\begin{enumerate}
+  \item Byun \& Sohn (2020). ABGS: A System for the Automatic Generation of Building Information Models
+    from Two-Dimensional CAD Drawings. \textit{Sustainability} 12(17).
+    \url{https://doi.org/10.3390/su12176713}
+    ——（階, 符号）をキーにした部材リストと伏図の結合
+  \item Lee, Jang, Lee, Jeong \& Lee (2026). Automated BIM generation from inconsistent multi-view raster
+    architectural drawings with missing dimensions. \textit{Automation in Construction} 187.
+    \url{https://doi.org/10.1016/j.autcon.2026.106971}
+    ——制約付きの1対1割り当て（ハンガリアン法）
+  \item Liang, Fukuda \& Yabuki (2026). Automated Dimension-Aware 2D-to-BIM Reconstruction Through
+    Cross-Modal Text-Geometry Alignment. EC3 2026.
+    \url{https://ec-3.org/wp-content/uploads/2026/08/EC32026_212.pdf}
+    ——寸法文字と図上の間隔を突き合わせた縮尺推定、寸法誤記の検出
+  \item Mushkani, Bérard \& Koseki (2026). Evidence-Grounded Constraint Checking in Construction Documents.
+    \url{https://arxiv.org/abs/2607.29058}
+    ——事実を出典と状態付きで持ち、矛盾を上書きしない記録方法
+  \item Khan et al.\ (2026). Context-Aware Mapping of 2D Drawing Annotations to 3D CAD Features Using
+    LLM-Assisted Reasoning for Manufacturing Automation.
+    \url{https://arxiv.org/abs/2602.18296}
+    ——解釈できるスコアで判定し、曖昧なものは人に回す設計（LLMの段階は未実装）
+  \item plangraph (OSS). \url{https://github.com/ChainMailGlobal/plangraph}
+    ——図番の表記揺れの正規化
+\end{enumerate}
+
+\end{document}
