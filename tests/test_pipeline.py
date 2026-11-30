@@ -35,6 +35,135 @@ def test_realistic_thresholds():
         assert m["conflicts"]["overall"]["recall"] >= 0.8
 
 
+def _rotate_pdf(src_path, dst_path):
+    """見た目は同じまま、縦長の用紙に /Rotate 90 を付けたPDFに作り直す(CAD出力でよくある形)。"""
+    import pymupdf
+    src, out = pymupdf.open(src_path), pymupdf.open()
+    for i, sp in enumerate(src):
+        w, h = sp.rect.width, sp.rect.height
+        p = out.new_page(width=h, height=w)
+        p.set_rotation(90)
+        p.show_pdf_page(pymupdf.Rect(0, 0, h, w), src, i, rotate=90)
+    out.save(dst_path)
+    out = pymupdf.open(dst_path)
+
+    def ink(page):   # 描画結果の黒い画素
+        px = page.get_pixmap(dpi=30, colorspace=pymupdf.csGRAY)
+        return [v < 128 for v in px.samples]
+    a, b = ink(src[0]), ink(out[0])
+    assert out[0].rotation == 90 and a == b   # 見た目が元と同じであること
+
+
+def test_rotated_pages():
+    d = tempfile.mkdtemp()
+    pdf, rot, gtp, db = f"{d}/s.pdf", f"{d}/r.pdf", f"{d}/gt.json", f"{d}/g.db"
+    generate(pdf, gtp, seed=0, noise=PRESETS["clean"])
+    _rotate_pdf(pdf, rot)
+    res = analyze(rot, db)
+    assert all(s["kind"] != "unknown" for s in res["sheets"])
+    m = evaluate(res, load_gt(gtp), db)
+    assert m["cross_page_linking"]["f1"] == 1.0
+    assert m["conflicts"]["overall"]["f1"] == 1.0
+
+
+def test_title_block_value_below_label():
+    """図面名称の値がラベルの下のセルに複数行で入り、図番にラベルがない表題欄(実図面のCAD出力の例)。"""
+    from drawmatch.extract import PageData, Seg, Span, read_title_block
+    pd = PageData(0, 1191, 842)
+    pd.spans = [
+        Span("X1", 900, 730, 906, 736),                       # 表題欄の外にある通り芯符号
+        Span("図面名称", 1089, 701.4, 1107, 705.9),
+        Span("3階柱壁4階床梁伏図", 1095, 726.8, 1151, 733.1),
+        Span("4階柱壁R階床梁伏図", 1095, 734.1, 1151, 740.3),
+        Span("(A・B棟)", 1110, 741.4, 1135, 747.6),
+        Span("縮尺", 1090, 770.9, 1098, 775.3),
+        Span("1/200", 1143, 770.4, 1157, 775.8),
+        Span("C-013", 1105, 784.3, 1141, 798.7),
+        Span("A1", 1146, 800.6, 1152, 804.1),                  # 図番の形式に合う小さい文字
+    ]
+    pd.segs = [Seg(1088, y, 1158, y, 0.2, False) for y in (699, 769, 777)]
+    tb = read_title_block(pd)
+    assert tb["title"] == "3階柱壁4階床梁伏図 4階柱壁R階床梁伏図 (A・B棟)"
+    assert tb["sheet_no"] == "C-013"
+    assert tb["scale"] == "1/200"
+
+
+def _cad_style_plan_sheet(path):
+    """実図面のCAD出力に近い伏図シートを1ページ作る。
+    伏図2つを左右に並べ、通り芯は角丸の符号と一点鎖線(実線の切れ端)、X方向は a/b の2系列、
+    実際の縮尺は1/400 だが表題欄は原図の 1/200 のまま(A1→A3縮小出力)。"""
+    import pymupdf
+    from drawmatch.extract import MM
+    s = MM / 400
+    doc = pymupdf.open()
+    page = doc.new_page(width=1191, height=842)
+    xs = {"X1a": 0, "X2a": 8400, "X1b": 3000, "X2b": 11400}
+    ys = {"Y1": 0, "Y2": 6000, "Y3": 12000}
+
+    def chain(p0, p1):   # 一点鎖線を短い実線の繰り返しで描く
+        (x0, y0), (x1, y1) = p0, p1
+        n = int(max(abs(x1 - x0), abs(y1 - y0)) // 13) + 1
+        for k in range(n):
+            t0, t1, t2 = k / n, (k + 10 / 13) / n, (k + 11.5 / 13) / n
+            for a, b in ((t0, t1), (t2, min(t2 + 0.5 / 13 / n * n, 1))):
+                page.draw_line((x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b),
+                               width=0.24)
+
+    def bubble(cx, cy, label):
+        page.draw_rect(pymupdf.Rect(cx - 5.5, cy - 7.2, cx + 5.5, cy + 7.2), width=0.36, radius=0.5)
+        page.insert_text((cx - 4, cy + 2), label, fontsize=5)
+
+    for k, title in enumerate(("1階柱壁 2階床梁伏図", "2階柱壁 3階床梁伏図")):
+        ox, oy = 150 + 480 * k, 600
+        top, bottom = oy - 12000 * s - 10, oy + 10
+        right = ox + 11400 * s + 10
+        for lab, x in xs.items():
+            px = ox + x * s
+            chain((px, top), (px, bottom))
+            bubble(px, bottom + 25 if lab.endswith("a") else top - 25, lab)
+        for lab, y in ys.items():
+            py = oy - y * s
+            chain((ox - 10, py), (right, py))
+            bubble(right + 25, py, lab)
+        for a, b, yy in (("X1a", "X2a", oy + 18), ("X1b", "X2b", top - 12)):
+            page.insert_text((ox + (xs[a] + xs[b]) / 2 * s - 6, yy), "8400", fontsize=5)
+        for a, b in (("Y1", "Y2"), ("Y2", "Y3")):
+            page.insert_text((ox - 20, oy - (ys[a] + ys[b]) / 2 * s + 6), "6000", fontsize=5, rotate=90)
+        page.insert_text((ox, oy + 62), title, fontname="japan", fontsize=7)
+    for y in (699, 769, 777):
+        page.draw_line((1088, y), (1158, y), width=0.2)
+    page.insert_text((1089, 706), "図面名称", fontname="japan", fontsize=4.4)
+    page.insert_text((1095, 733), "1階柱壁2階床梁伏図", fontname="japan", fontsize=6)
+    page.insert_text((1090, 775), "縮尺", fontname="japan", fontsize=4.4)
+    page.insert_text((1143, 775), "1/200", fontsize=5)
+    page.insert_text((1105, 798), "C-012", fontsize=14)
+    doc.save(path)
+
+
+def test_cad_style_plan_views():
+    from drawmatch.extract import MM, classify, load_page, read_title_block
+    from drawmatch.register import register_plan, split_views, view_title
+    import pymupdf
+    path = f"{tempfile.mkdtemp()}/c.pdf"
+    _cad_style_plan_sheet(path)
+    pd = load_page(pymupdf.open(path)[0], 0)
+    tb = read_title_block(pd)
+    assert tb["sheet_no"] == "C-012" and tb["scale"] == "1/200"
+    views = split_views(pd)
+    assert [view_title(v) for v in views] == ["1階柱壁 2階床梁伏図", "2階柱壁 3階床梁伏図"]
+    assert [classify({"title": view_title(v)}).get("level") for v in views] == ["2FL", "3FL"]
+    for v in views:
+        r = register_plan(v, MM / 200)
+        mx, my = r["x"], r["y"]
+        assert abs(MM / mx.s - 400) < 4 and abs(MM / my.s - 400) < 4
+        assert {l: round(c) for l, c in mx.coords.items()} == {"X1a": 0, "X1b": 3000, "X2a": 8400, "X2b": 11400}
+        assert {l: round(c) for l, c in my.coords.items()} == {"Y1": 0, "Y2": 6000, "Y3": 12000}
+    # パイプラインでは図ごとに枝番付きのシートになる
+    res = analyze(path, f"{tempfile.mkdtemp()}/g.db")
+    assert [(s["sheet_no"], s["kind"], s.get("level")) for s in res["sheets"]] == \
+        [("C-12-1", "plan", "2FL"), ("C-12-2", "plan", "3FL")]
+
+
 def test_search_forms():
     res, _, db = _run("clean", 1)
     col = next(i for i in res["instances"].values() if i["kind"] == "column")

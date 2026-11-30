@@ -19,7 +19,8 @@ from scipy.optimize import linear_sum_assignment
 
 from .detect import associate_labels, detect_elev, detect_plan
 from .extract import MM, classify, load_page, norm_sheet_no, read_title_block
-from .register import level_key, natural_key, refit_with_global, register_elev, register_plan
+from .register import (level_key, natural_key, refit_with_global, register_elev, register_plan, split_views,
+                       view_title)
 from .schedule import parse_schedule
 
 SIZE_TOL = 30  # mm
@@ -28,13 +29,23 @@ SIZE_TOL = 30  # mm
 def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_story="below",
             global_refit=True) -> dict:
     doc = pymupdf.open(pdf_path)
-    pages = [load_page(p, i) for i, p in enumerate(doc)]
-    sheets = []
-    for pd in pages:
-        info = classify(read_title_block(pd))
-        info["sheet_no"] = norm_sheet_no(info.get("sheet_no")) or f"P{pd.index + 1}"
-        info["page"] = pd.index
-        sheets.append(info)
+    # 1ページに複数の図があれば、図ごとに1シートとして扱う(図番に枝番 -1, -2… を付ける)。
+    # 以降の pages は、シートと同じ並びの図ごとの PageData。
+    sheets, pages = [], []
+    for i, p in enumerate(doc):
+        pd = load_page(p, i)
+        tb = read_title_block(pd)
+        sn = norm_sheet_no(tb.get("sheet_no")) or f"P{pd.index + 1}"
+        views = split_views(pd)
+        if len(views) == 1:
+            info = classify(tb)
+            info.update(sheet_no=sn, page=pd.index)
+            sheets.append(info); pages.append(pd)
+            continue
+        for k, vpd in enumerate(views, 1):
+            info = classify({"title": view_title(vpd), "scale": tb.get("scale")})
+            info.update(sheet_no=f"{sn}-{k}", page=pd.index)
+            sheets.append(info); pages.append(vpd)
 
     conflicts, references, notes = [], [], []
     regs = {}

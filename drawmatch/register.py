@@ -40,6 +40,7 @@ class GridLine:
     orient: str       # 'v'(紙面で縦線, x一定) / 'h'(横線, y一定)
     pos: float        # 紙面座標 (vならx, hならy)
     bubble: tuple
+    extent: tuple = None   # 線の範囲 (vならy, hならxの (lo, hi))
 
 
 @dataclass
@@ -55,6 +56,7 @@ class AxisMap:
     issues: list = field(default_factory=list)
     lines: list = field(default_factory=list)   # 入力(label, 紙面位置)。再推定に使う
     axis: str = "x"
+    by_position: bool = False                   # 通り芯を紙面の並び順に並べたか
 
     def to_mm(self, p):
         return (p - self.a) / (self.sign * self.s)
@@ -75,12 +77,55 @@ class AxisMap:
         return None
 
 
+def _line_runs(segs, orient, gap=10 * MM, tol=0.1):
+    """同じ位置にある縦(横)線を、隙間 gap 以下ならつないで1本の線(pos, lo, hi)にまとめる。
+    一点鎖線を短い実線の繰り返しで出力したCAD図面でも、1本の通り芯として扱える。"""
+    key = (lambda s: s.x0) if orient == "v" else (lambda s: s.y0)
+    span = (lambda s: (s.y0, s.y1)) if orient == "v" else (lambda s: (s.x0, s.x1))
+    groups = []   # 位置ごとのまとまり
+    for s in sorted((s for s in segs if s.orient == orient), key=key):
+        if groups and key(s) - groups[-1][-1][0] <= tol:
+            groups[-1].append((key(s), *span(s)))
+        else:
+            groups.append([(key(s), *span(s))])
+    runs = []
+    for g in groups:
+        pos = statistics.median(p for p, _, _ in g)
+        cur = None
+        for _, lo, hi in sorted(g, key=lambda t: t[1]):
+            if cur and lo <= cur[2] + gap:
+                cur[2] = max(cur[2], hi)
+            else:
+                cur = [pos, lo, hi]
+                runs.append(cur)
+    return [tuple(r) for r in runs]
+
+
+def _solid_grid_line(c, runs_v, runs_h, reach=10 * MM, min_len=20 * MM):
+    """丸の中心を通り、丸のすぐ外から図面側へ伸びる長い実線を探す(通り芯を実線で描く図面向け)。
+    端点が寸法線などで丸から少し離れていてもよい。"""
+    best = None
+    for orient, runs in (("v", runs_v), ("h", runs_h)):
+        for pos, lo, hi in runs:
+            along = c.cy if orient == "v" else c.cx
+            cross = c.cx if orient == "v" else c.cy
+            if abs(pos - cross) > 0.12 * c.r or hi - lo < min_len:
+                continue
+            d = min(abs(lo - along), abs(hi - along))
+            if (lo < along < hi) or d > c.r + reach:
+                continue   # 丸を突き抜ける線や、遠く離れた線は除く
+            if best is None or d < best[0]:
+                best = (d, orient, pos, (lo, hi))
+    return best
+
+
 def find_grid_lines(pd: PageData) -> tuple[list, list]:
     """(grids, callouts) を返す。callouts は [(circle, top_text, bottom_text)]。"""
     grids, callouts = [], []
     dashed = [s for s in pd.segs if s.dashed and s.orient in "hv"]
+    runs_v = runs_h = None
     for c in pd.circles:
-        if not (2.5 * MM <= c.r <= 9 * MM):
+        if not (1.5 * MM <= c.r <= 9 * MM):
             continue
         inside = [sp for sp in pd.spans if (sp.cx - c.cx) ** 2 + (sp.cy - c.cy) ** 2 < c.r ** 2]
         if len(inside) == 2:
@@ -95,10 +140,16 @@ def find_grid_lines(pd: PageData) -> tuple[list, list]:
                 d = ((px - c.cx) ** 2 + (py - c.cy) ** 2) ** 0.5
                 if d < c.r * 1.8 and d < bestd:
                     best, bestd = sg, d
-        if best is None:
+        if best is not None:
+            pos = best.x0 if best.orient == "v" else best.y0
+            ext = (best.y0, best.y1) if best.orient == "v" else (best.x0, best.x1)
+            grids.append(GridLine(inside[0].text, best.orient, pos, (c.cx, c.cy), ext))
             continue
-        pos = best.x0 if best.orient == "v" else best.y0
-        grids.append(GridLine(inside[0].text, best.orient, pos, (c.cx, c.cy)))
+        if runs_v is None:
+            solid = [s for s in pd.segs if not s.dashed]
+            runs_v, runs_h = _line_runs(solid, "v"), _line_runs(solid, "h")
+        if found := _solid_grid_line(c, runs_v, runs_h):
+            grids.append(GridLine(inside[0].text, found[1], found[2], (c.cx, c.cy), found[3]))
     return grids, callouts
 
 
@@ -123,20 +174,45 @@ def _std_err(s):
     return min(abs(den / d - 1) for d in STD_DENS)
 
 
+def _series(label: str) -> str:
+    """通り芯符号の系列(X1a → 'a', X1 → '')。"""
+    m = re.match(r"^[A-Z]*\d*(.*)$", label)
+    return m.group(1)
+
+
 def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
-             prior_s: float | None, order_key=natural_key, tol=0.015) -> AxisMap | None:
+             prior_s: float | None, order_key=natural_key, tol=0.015, by_position=False) -> AxisMap | None:
     """lines: [(label, 紙面位置)]。axis: 寸法文字の位置を見る方向('x' or 'y')。"""
     if len(lines) < 2:
         return None
-    lines = sorted(lines, key=lambda t: order_key(t[0]))
+    if by_position:
+        # 紙面の並び順に並べ、符号の順(X1→X2…)に多く合う向きを正とする。
+        # X1a, X1b のように系列の違う通り芯が混ざると、符号の順と紙面の並びが一致しないため
+        lines = sorted(lines, key=lambda t: t[1])
+        up = sum(order_key(a[0]) < order_key(b[0]) for a, b in zip(lines, lines[1:]))
+        if up < len(lines) - 1 - up:
+            lines.reverse()
+    else:
+        lines = sorted(lines, key=lambda t: order_key(t[0]))
     labels = [l for l, _ in lines]
     ps = [p for _, p in lines]
     sign = 1 if ps[-1] > ps[0] else -1
+    # 寸法を探す通り芯の組。X1a, X1b… のように系列(末尾の英小文字)が複数あれば、系列ごとに隣り合う組を見る
+    # (棟ごとに通り芯の系列があり、寸法列も系列ごとに別の行に書かれるため)
+    series = [_series(l) for l in labels]
+    if by_position and len(set(series)) > 1:
+        pairs = []
+        for sr in dict.fromkeys(series):
+            idx = [k for k, x in enumerate(series) if x == sr]
+            pairs += list(zip(idx, idx[1:]))
+        pairs.sort(key=lambda t: t[1])
+    else:
+        pairs = [(k, k + 1) for k in range(len(ps) - 1)]
     pair_cands = []
-    for k in range(len(ps) - 1):
-        gap = abs(ps[k + 1] - ps[k])
+    for i, j in pairs:
+        gap = abs(ps[j] - ps[i])
         cands = []
-        for sp in _dims_between(spans, axis, ps[k], ps[k + 1]):
+        for sp in _dims_between(spans, axis, ps[i], ps[j]):
             v = int(sp.text)
             cands.append((gap / v, v, sp))
         pair_cands.append((gap, cands))
@@ -144,16 +220,22 @@ def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
     issues = []
     # 縮尺の推定: 表題欄の縮尺があればそれを事前値に、なければ候補比の多数決
     if ratios:
+        # 多数決。同数なら標準的な縮尺(1/100, 1/150...)に近い方を優先
+        best = max(ratios, key=lambda r: sum(abs(q / r - 1) < 0.02 for q in ratios) - (0 if _std_err(r) < 0.01 else 0.5))
+        majority = [q for q in ratios if abs(q / best - 1) < 0.02]
         if prior_s:
-            # 事前値(表題欄の縮尺や他シートとの合意)に合う寸法がなければ、事前値を信じる
+            # 事前値(表題欄の縮尺や他シートとの合意)に合う寸法がなければ、事前値を信じる。
+            # ただし、事前値に合う寸法より多くの寸法が別の縮尺で一致するなら、そちらを採る
+            # (A1の原図をA3に縮小して出力したPDFでは、表題欄の縮尺が実際の約2倍の細かさになる)
             support = [r for r in ratios if abs(r / prior_s - 1) < 0.03]
-            s_est = statistics.median(support) if support else prior_s
+            if len(majority) >= 2 and len(majority) > len(support):
+                s_est = statistics.median(majority)
+                issues.append({"type": "scale_differs_from_title", "title_den": round(MM / prior_s, 1),
+                               "dims_den": round(MM / s_est, 1)})
+            else:
+                s_est = statistics.median(support) if support else prior_s
         else:
-            s_est = None
-        if s_est is None:
-            # 多数決。同数なら標準的な縮尺(1/100, 1/150...)に近い方を優先
-            best = max(ratios, key=lambda r: sum(abs(q / r - 1) < 0.02 for q in ratios) - (0 if _std_err(r) < 0.01 else 0.5))
-            s_est = statistics.median([q for q in ratios if abs(q / best - 1) < 0.02])
+            s_est = statistics.median(majority)
     else:
         s_est = prior_s
     if not s_est:
@@ -167,6 +249,7 @@ def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
     rows = [perp(p[2]) for p in picks if p and abs(p[0] / s_est - 1) <= tol]
     values, consistent = [], []
     for k, (gap, cands) in enumerate(pair_cands):
+        i, j = pairs[k]
         pick = picks[k]
         if pick and abs(pick[0] / s_est - 1) > tol:
             if rows:
@@ -180,19 +263,24 @@ def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
             geo = round(gap / s_est / 10) * 10
             values.append(geo)
             if pick:
-                issues.append({"type": "dim_text_inconsistent", "between": [labels[k], labels[k + 1]],
+                issues.append({"type": "dim_text_inconsistent", "between": [labels[i], labels[j]],
                                "text": pick[1], "geometry_mm": geo, "bbox": pick[2].bbox})
             else:
-                issues.append({"type": "dim_missing", "between": [labels[k], labels[k + 1]], "geometry_mm": geo})
+                issues.append({"type": "dim_missing", "between": [labels[i], labels[j]], "geometry_mm": geo})
     s = sum(g for g, _ in consistent) / sum(v for _, v in consistent) if consistent else s_est
-    coords, c = {labels[0]: 0.0}, 0.0
-    for k, v in enumerate(values):
-        c += v
-        coords[labels[k + 1]] = c
+    prev = {j: (i, v) for (i, j), v in zip(pairs, values)}
+    coords = {labels[0]: 0.0}
+    for j in range(1, len(labels)):
+        if j in prev:
+            i, v = prev[j]
+            coords[labels[j]] = coords[labels[i]] + v
+        else:   # 系列の最初の通り芯: 他の系列との位置関係は紙面の距離から求める
+            coords[labels[j]] = round(sign * (ps[j] - ps[0]) / s / 10) * 10
     a = statistics.mean(p - sign * s * coords[l] for l, p in lines)
     resid = max(abs(p - (a + sign * s * coords[l])) / s for l, p in lines)
-    method = "dims" if consistent and not issues else ("dims+geometry" if consistent else "title_scale")
-    return AxisMap(labels, coords, a, s, sign, method, resid, issues, lines, axis)
+    dim_issues = [i for i in issues if i["type"].startswith("dim_")]
+    method = "dims" if consistent and not dim_issues else ("dims+geometry" if consistent else "title_scale")
+    return AxisMap(labels, coords, a, s, sign, method, resid, issues, lines, axis, by_position)
 
 
 def refit_with_global(m: AxisMap, spans, global_coords: dict, order_key=natural_key, tol=0.01):
@@ -209,22 +297,30 @@ def refit_with_global(m: AxisMap, spans, global_coords: dict, order_key=natural_
     s_g = abs(sum((c - cm) * (p - pm) for c, p in pts) / den)
     if abs(m.s / s_g - 1) <= tol:
         return m, None
-    m2 = fit_axis(m.lines, spans, m.axis, s_g, order_key=order_key)
+    m2 = fit_axis(m.lines, spans, m.axis, s_g, order_key=order_key, by_position=m.by_position)
     return m2, {"type": "scale_corrected_by_other_sheets", "before_den": round(MM / m.s, 1),
                 "after_den": round(MM / m2.s, 1)}
 
 
+def _grid_positions(grids, orient):
+    """通り芯ごとの紙面位置。両端に符号がある通り芯は1本にまとめる。"""
+    pos = {}
+    for g in grids:
+        if g.orient == orient:
+            pos.setdefault(g.label, []).append(g.pos)
+    return [(l, statistics.median(ps)) for l, ps in pos.items()]
+
+
 def register_plan(pd: PageData, prior_s):
     grids, callouts = find_grid_lines(pd)
-    v = [(g.label, g.pos) for g in grids if g.orient == "v"]
-    h = [(g.label, g.pos) for g in grids if g.orient == "h"]
-    mx = fit_axis(v, pd.spans, "x", prior_s)
-    my = fit_axis(h, pd.spans, "y", prior_s)
+    v, h = _grid_positions(grids, "v"), _grid_positions(grids, "h")
+    mx = fit_axis(v, pd.spans, "x", prior_s, by_position=True)
+    my = fit_axis(h, pd.spans, "y", prior_s, by_position=True)
     # 片方の軸の寸法がすべて欠けていても、同じシートのもう一方の軸の縮尺を借りる
     if mx is None and my is not None:
-        mx = fit_axis(v, pd.spans, "x", my.s)
+        mx = fit_axis(v, pd.spans, "x", my.s, by_position=True)
     if my is None and mx is not None:
-        my = fit_axis(h, pd.spans, "y", mx.s)
+        my = fit_axis(h, pd.spans, "y", mx.s, by_position=True)
     return {"x": mx, "y": my, "grids": grids, "callouts": callouts}
 
 
@@ -255,3 +351,73 @@ def register_elev(pd: PageData, prior_s):
     if mu and mz and abs(mu.s / mz.s - 1) > 0.02:
         issues.append({"type": "scale_inconsistent", "u": mu.s, "z": mz.s})
     return {"u": mu, "z": mz, "grids": grids, "callouts": callouts, "issues": issues}
+
+
+# --------------------------------------------------------------------------- 1枚に複数の図
+
+VIEW_TITLE_RE = re.compile(r"(伏図|軸組図)")
+
+
+def split_views(pd: PageData, min_grids=2, tol=2 * MM, reach=20 * MM) -> list[PageData]:
+    """1ページに複数の図(伏図を左右に並べたものなど)があれば、図ごとの PageData に分ける。
+    交わる縦横の通り芯をつないだかたまりを1つの図とみなし、各要素をいちばん近い図に割り当てる。
+    図が1つしかなければ [pd] を返す。"""
+    grids, _ = find_grid_lines(pd)
+    lines = []   # (orient, pos, lo, hi)
+    for g in grids:
+        if g.extent is None:
+            continue
+        along = g.bubble[1] if g.orient == "v" else g.bubble[0]
+        lines.append((g.orient, g.pos, min(g.extent[0], along), max(g.extent[1], along)))
+    parent = list(range(len(lines)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, (oi, pi, li, hi_) in enumerate(lines):
+        for j, (oj, pj, lj, hj) in enumerate(lines):
+            if oi == "v" and oj == "h" and lj - tol <= pi <= hj + tol and li - tol <= pj <= hi_ + tol:
+                parent[find(i)] = find(j)
+    comps = {}
+    for i, ln in enumerate(lines):
+        comps.setdefault(find(i), []).append(ln)
+    views = []
+    for ls in comps.values():
+        if sum(o == "v" for o, *_ in ls) < min_grids or sum(o == "h" for o, *_ in ls) < min_grids:
+            continue
+        xs = [p for o, p, _, _ in ls if o == "v"] + [v for o, _, lo, hi in ls if o == "h" for v in (lo, hi)]
+        ys = [p for o, p, _, _ in ls if o == "h"] + [v for o, _, lo, hi in ls if o == "v" for v in (lo, hi)]
+        views.append((min(xs), min(ys), max(xs), max(ys)))
+    if len(views) < 2:
+        return [pd]
+    views.sort(key=lambda b: (b[0], b[1]))
+
+    def nearest(x0, y0, x1, y1):
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        ds = [max(b[0] - cx, 0, cx - b[2]) + max(b[1] - cy, 0, cy - b[3]) for b in views]
+        k = min(range(len(views)), key=ds.__getitem__)
+        return k if ds[k] <= reach else None
+
+    out = [PageData(pd.index, pd.width, pd.height) for _ in views]
+    for sp in pd.spans:
+        if (k := nearest(*sp.bbox)) is not None:
+            out[k].spans.append(sp)
+    for s in pd.segs:
+        if (k := nearest(min(s.x0, s.x1), min(s.y0, s.y1), max(s.x0, s.x1), max(s.y0, s.y1))) is not None:
+            out[k].segs.append(s)
+    for c in pd.circles:
+        if (k := nearest(c.cx, c.cy, c.cx, c.cy)) is not None:
+            out[k].circles.append(c)
+    for b in pd.boxes:
+        if (k := nearest(*b.bbox)) is not None:
+            out[k].boxes.append(b)
+    return out
+
+
+def view_title(pd: PageData) -> str:
+    """図に添えられた図名(…伏図、…軸組図)。複数あれば文字の大きいものを採る。"""
+    cands = [sp for sp in pd.spans if VIEW_TITLE_RE.search(sp.text)]
+    return max(cands, key=lambda sp: sp.h).text if cands else ""
