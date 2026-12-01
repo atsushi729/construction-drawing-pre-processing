@@ -1,0 +1,902 @@
+[
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn1_p01",
+  "q": "図番S-02「梁リスト」で、3階の梁G2の断面寸法(B×D)は？",
+  "a": "450×850",
+  "kind": "text",
+  "id": "syn1-q00"
+ },
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn1_p01",
+  "q": "図番S-02「梁リスト」で、2階の梁G2の断面寸法(B×D)は？",
+  "a": "450×850",
+  "kind": "text",
+  "id": "syn1-q01"
+ },
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn1_p04",
+  "q": "図番S-01「柱リスト」で、3階の柱C2の断面寸法(B×D)は？",
+  "a": "700×700",
+  "kind": "text",
+  "id": "syn1-q02"
+ },
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn1_p04",
+  "q": "図番S-01「柱リスト」で、3階の柱C1の断面寸法(B×D)は？",
+  "a": "650×650",
+  "kind": "text",
+  "id": "syn1-q03"
+ },
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn1_p04",
+  "q": "図番S-01「柱リスト」で、3階の柱C3の断面寸法(B×D)は？",
+  "a": "750×850",
+  "kind": "text",
+  "id": "syn1-q04"
+ },
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn1_p01",
+  "q": "図番S-02「梁リスト」で、R階の梁G2の断面寸法(B×D)は？",
+  "a": "450×850",
+  "kind": "text",
+  "id": "syn1-q05"
+ },
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn1_p04",
+  "q": "図番S-01「柱リスト」で、1階の柱C2の断面寸法(B×D)は？",
+  "a": "750×750",
+  "kind": "text",
+  "id": "syn1-q06"
+ },
+ {
+  "doc": "syn1",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn1_p01",
+  "q": "図番S-02「梁リスト」で、4階の梁B1の断面寸法(B×D)は？",
+  "a": "300×600",
+  "kind": "text",
+  "id": "syn1-q07"
+ },
+ {
+  "doc": "syn1",
+  "type": "value",
+  "sheet": "S-08",
+  "page": "syn1_p03",
+  "q": "図番S-08「Y2通り軸組図」で、4FLからRFLまでの階高(mm)は？",
+  "a": "3800",
+  "kind": "num",
+  "id": "syn1-q08"
+ },
+ {
+  "doc": "syn1",
+  "type": "value",
+  "sheet": "S-11",
+  "page": "syn1_p06",
+  "q": "図番S-11「X2通り軸組図」で、3FLから4FLまでの階高(mm)は？",
+  "a": "3600",
+  "kind": "num",
+  "id": "syn1-q09"
+ },
+ {
+  "doc": "syn1",
+  "type": "value",
+  "sheet": "S-08",
+  "page": "syn1_p03",
+  "q": "図番S-08「Y2通り軸組図」で、2FLから3FLまでの階高(mm)は？",
+  "a": "3600",
+  "kind": "num",
+  "id": "syn1-q10"
+ },
+ {
+  "doc": "syn1",
+  "type": "value",
+  "sheet": "S-04",
+  "page": "syn1_p07",
+  "q": "図番S-04「3階伏図」で、Y2通りとY3通りの間の寸法(mm)は？",
+  "a": "8000",
+  "kind": "num",
+  "id": "syn1-q11"
+ },
+ {
+  "doc": "syn1",
+  "type": "value",
+  "sheet": "S-05",
+  "page": "syn1_p00",
+  "q": "図番S-05「4階伏図」で、Y1通りとY2通りの間の寸法(mm)は？",
+  "a": "8000",
+  "kind": "num",
+  "id": "syn1-q12"
+ },
+ {
+  "doc": "syn1",
+  "type": "value",
+  "sheet": "S-10",
+  "page": "syn1_p11",
+  "q": "図番S-10「X1通り軸組図」で、4FLからRFLまでの階高(mm)は？",
+  "a": "3800",
+  "kind": "num",
+  "id": "syn1-q13"
+ },
+ {
+  "doc": "syn1",
+  "type": "identification",
+  "sheet": "S-03",
+  "page": "syn1_p10",
+  "q": "図番S-03「2階伏図」で、X1通りとY2通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn1-q14"
+ },
+ {
+  "doc": "syn1",
+  "type": "identification",
+  "sheet": "S-05",
+  "page": "syn1_p00",
+  "q": "図番S-05「4階伏図」で、X4通りとY3通りの交点にある柱の符号は？",
+  "a": "C1",
+  "kind": "text",
+  "id": "syn1-q15"
+ },
+ {
+  "doc": "syn1",
+  "type": "identification",
+  "sheet": "S-01",
+  "page": "syn1_p04",
+  "q": "図番S-01の図面名称は？",
+  "a": "柱リスト",
+  "kind": "text",
+  "id": "syn1-q16"
+ },
+ {
+  "doc": "syn1",
+  "type": "identification",
+  "sheet": "S-05",
+  "page": "syn1_p00",
+  "q": "図番S-05「4階伏図」で、X4通りとY1通りの交点にある柱の符号は？",
+  "a": "C1",
+  "kind": "text",
+  "id": "syn1-q17"
+ },
+ {
+  "doc": "syn1",
+  "type": "identification",
+  "sheet": "S-06",
+  "page": "syn1_p12",
+  "q": "図番S-06「R階伏図」で、X2通りとY2通りの交点にある柱の符号は？",
+  "a": "C3",
+  "kind": "text",
+  "id": "syn1-q18"
+ },
+ {
+  "doc": "syn1",
+  "type": "identification",
+  "sheet": "S-04",
+  "page": "syn1_p07",
+  "q": "図番S-04「3階伏図」で、X3通りとY1通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn1-q19"
+ },
+ {
+  "doc": "syn1",
+  "type": "identification",
+  "sheet": "S-06",
+  "page": "syn1_p12",
+  "q": "図番S-06「R階伏図」で、X4通りとY2通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn1-q20"
+ },
+ {
+  "doc": "syn1",
+  "type": "specification",
+  "sheet": "S-02",
+  "page": "syn1_p01",
+  "q": "図番S-02「梁リスト」で、梁G3の上端筋は？",
+  "a": "4-D25",
+  "kind": "text",
+  "id": "syn1-q21"
+ },
+ {
+  "doc": "syn1",
+  "type": "specification",
+  "sheet": "S-13",
+  "page": "syn1_p09",
+  "q": "図番S-13「X4通り軸組図」の縮尺は？",
+  "a": "1/100",
+  "kind": "text",
+  "id": "syn1-q22"
+ },
+ {
+  "doc": "syn1",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn1_p04",
+  "q": "図番S-01「柱リスト」で、1階の柱C2の帯筋は？",
+  "a": "D13@100",
+  "kind": "text",
+  "id": "syn1-q23"
+ },
+ {
+  "doc": "syn1",
+  "type": "specification",
+  "sheet": "S-04",
+  "page": "syn1_p07",
+  "q": "図番S-04「3階伏図」の縮尺は？",
+  "a": "1/200",
+  "kind": "text",
+  "id": "syn1-q24"
+ },
+ {
+  "doc": "syn1",
+  "type": "specification",
+  "sheet": "S-07",
+  "page": "syn1_p08",
+  "q": "図番S-07「Y1通り軸組図」の縮尺は？",
+  "a": "1/100",
+  "kind": "text",
+  "id": "syn1-q25"
+ },
+ {
+  "doc": "syn1",
+  "type": "count",
+  "sheet": "S-05",
+  "page": "syn1_p00",
+  "q": "図番S-05「4階伏図」に記入されている符号G2は何箇所？",
+  "a": "3",
+  "kind": "num",
+  "id": "syn1-q26"
+ },
+ {
+  "doc": "syn1",
+  "type": "count",
+  "sheet": "S-05",
+  "page": "syn1_p00",
+  "q": "図番S-05「4階伏図」に記入されている符号G3は何箇所？",
+  "a": "3",
+  "kind": "num",
+  "id": "syn1-q27"
+ },
+ {
+  "doc": "syn1",
+  "type": "count",
+  "sheet": "S-03",
+  "page": "syn1_p10",
+  "q": "図番S-03「2階伏図」に記入されている符号G3は何箇所？",
+  "a": "4",
+  "kind": "num",
+  "id": "syn1-q28"
+ },
+ {
+  "doc": "syn1",
+  "type": "count",
+  "sheet": "S-10",
+  "page": "syn1_p11",
+  "q": "図番S-10「X1通り軸組図」に記入されている符号C2は何箇所？",
+  "a": "2",
+  "kind": "num",
+  "id": "syn1-q29"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn2_p00",
+  "q": "図番S-01「柱リスト」で、2階の柱C1の断面寸法(B×D)は？",
+  "a": "700×700",
+  "kind": "text",
+  "id": "syn2-q00"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn2_p10",
+  "q": "図番S-02「梁リスト」で、3階の梁G3の断面寸法(B×D)は？",
+  "a": "400×750",
+  "kind": "text",
+  "id": "syn2-q01"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn2_p10",
+  "q": "図番S-02「梁リスト」で、R階の梁G1の断面寸法(B×D)は？",
+  "a": "400×800",
+  "kind": "text",
+  "id": "syn2-q02"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn2_p10",
+  "q": "図番S-02「梁リスト」で、2階の梁G3の断面寸法(B×D)は？",
+  "a": "400×750",
+  "kind": "text",
+  "id": "syn2-q03"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn2_p00",
+  "q": "図番S-01「柱リスト」で、2階の柱C3の断面寸法(B×D)は？",
+  "a": "800×900",
+  "kind": "text",
+  "id": "syn2-q04"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn2_p10",
+  "q": "図番S-02「梁リスト」で、2階の梁B1の断面寸法(B×D)は？",
+  "a": "300×600",
+  "kind": "text",
+  "id": "syn2-q05"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn2_p00",
+  "q": "図番S-01「柱リスト」で、1階の柱C3の断面寸法(B×D)は？",
+  "a": "800×900",
+  "kind": "text",
+  "id": "syn2-q06"
+ },
+ {
+  "doc": "syn2",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn2_p10",
+  "q": "図番S-02「梁リスト」で、3階の梁G2の断面寸法(B×D)は？",
+  "a": "450×850",
+  "kind": "text",
+  "id": "syn2-q07"
+ },
+ {
+  "doc": "syn2",
+  "type": "value",
+  "sheet": "S-05",
+  "page": "syn2_p09",
+  "q": "図番S-05「R階伏図」で、X2通りとX3通りの間の寸法(mm)は？",
+  "a": "6400",
+  "kind": "num",
+  "id": "syn2-q08"
+ },
+ {
+  "doc": "syn2",
+  "type": "value",
+  "sheet": "S-03",
+  "page": "syn2_p04",
+  "q": "図番S-03「2階伏図」で、Y1通りとY2通りの間の寸法(mm)は？",
+  "a": "7200",
+  "kind": "num",
+  "id": "syn2-q09"
+ },
+ {
+  "doc": "syn2",
+  "type": "value",
+  "sheet": "S-04",
+  "page": "syn2_p07",
+  "q": "図番S-04「3階伏図」で、X1通りとX2通りの間の寸法(mm)は？",
+  "a": "7200",
+  "kind": "num",
+  "id": "syn2-q10"
+ },
+ {
+  "doc": "syn2",
+  "type": "value",
+  "sheet": "S-05",
+  "page": "syn2_p09",
+  "q": "図番S-05「R階伏図」で、X3通りとX4通りの間の寸法(mm)は？",
+  "a": "7200",
+  "kind": "num",
+  "id": "syn2-q11"
+ },
+ {
+  "doc": "syn2",
+  "type": "value",
+  "sheet": "S-08",
+  "page": "syn2_p11",
+  "q": "図番S-08「Y3通り軸組図」で、1FLから2FLまでの階高(mm)は？",
+  "a": "4200",
+  "kind": "num",
+  "id": "syn2-q12"
+ },
+ {
+  "doc": "syn2",
+  "type": "value",
+  "sheet": "S-12",
+  "page": "syn2_p02",
+  "q": "図番S-12「X4通り軸組図」で、1FLから2FLまでの階高(mm)は？",
+  "a": "4200",
+  "kind": "num",
+  "id": "syn2-q13"
+ },
+ {
+  "doc": "syn2",
+  "type": "identification",
+  "sheet": "S-05",
+  "page": "syn2_p09",
+  "q": "図番S-05「R階伏図」で、X3通りとY1通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn2-q14"
+ },
+ {
+  "doc": "syn2",
+  "type": "identification",
+  "sheet": "S-03",
+  "page": "syn2_p04",
+  "q": "図番S-03「2階伏図」で、X2通りとY3通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn2-q15"
+ },
+ {
+  "doc": "syn2",
+  "type": "identification",
+  "sheet": "S-03",
+  "page": "syn2_p04",
+  "q": "図番S-03「2階伏図」で、X1通りとY3通りの交点にある柱の符号は？",
+  "a": "C1",
+  "kind": "text",
+  "id": "syn2-q16"
+ },
+ {
+  "doc": "syn2",
+  "type": "identification",
+  "sheet": "S-03",
+  "page": "syn2_p04",
+  "q": "図番S-03「2階伏図」で、X2通りとY2通りの交点にある柱の符号は？",
+  "a": "C3",
+  "kind": "text",
+  "id": "syn2-q17"
+ },
+ {
+  "doc": "syn2",
+  "type": "identification",
+  "sheet": "S-12",
+  "page": "syn2_p02",
+  "q": "図番S-12の図面名称は？",
+  "a": "X4通り軸組図",
+  "kind": "text",
+  "id": "syn2-q18"
+ },
+ {
+  "doc": "syn2",
+  "type": "identification",
+  "sheet": "S-05",
+  "page": "syn2_p09",
+  "q": "図番S-05「R階伏図」で、X3通りとY2通りの交点にある柱の符号は？",
+  "a": "C3",
+  "kind": "text",
+  "id": "syn2-q19"
+ },
+ {
+  "doc": "syn2",
+  "type": "identification",
+  "sheet": "S-04",
+  "page": "syn2_p07",
+  "q": "図番S-04「3階伏図」で、X4通りとY2通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn2-q20"
+ },
+ {
+  "doc": "syn2",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn2_p00",
+  "q": "図番S-01「柱リスト」で、3階の柱C2の主筋は？",
+  "a": "12-D25",
+  "kind": "text",
+  "id": "syn2-q21"
+ },
+ {
+  "doc": "syn2",
+  "type": "specification",
+  "sheet": "S-10",
+  "page": "syn2_p06",
+  "q": "図番S-10「X2通り軸組図」の縮尺は？",
+  "a": "1/100",
+  "kind": "text",
+  "id": "syn2-q22"
+ },
+ {
+  "doc": "syn2",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn2_p00",
+  "q": "図番S-01「柱リスト」で、2階の柱C1の主筋は？",
+  "a": "12-D25",
+  "kind": "text",
+  "id": "syn2-q23"
+ },
+ {
+  "doc": "syn2",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn2_p00",
+  "q": "図番S-01「柱リスト」で、1階の柱C3の主筋は？",
+  "a": "12-D25",
+  "kind": "text",
+  "id": "syn2-q24"
+ },
+ {
+  "doc": "syn2",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn2_p00",
+  "q": "図番S-01「柱リスト」で、2階の柱C2の帯筋は？",
+  "a": "D13@100",
+  "kind": "text",
+  "id": "syn2-q25"
+ },
+ {
+  "doc": "syn2",
+  "type": "count",
+  "sheet": "S-05",
+  "page": "syn2_p09",
+  "q": "図番S-05「R階伏図」に記入されている符号G3は何箇所？",
+  "a": "4",
+  "kind": "num",
+  "id": "syn2-q26"
+ },
+ {
+  "doc": "syn2",
+  "type": "count",
+  "sheet": "S-05",
+  "page": "syn2_p09",
+  "q": "図番S-05「R階伏図」に記入されている符号C1は何箇所？",
+  "a": "2",
+  "kind": "num",
+  "id": "syn2-q27"
+ },
+ {
+  "doc": "syn2",
+  "type": "count",
+  "sheet": "S-05",
+  "page": "syn2_p09",
+  "q": "図番S-05「R階伏図」に記入されている符号C2は何箇所？",
+  "a": "6",
+  "kind": "num",
+  "id": "syn2-q28"
+ },
+ {
+  "doc": "syn2",
+  "type": "count",
+  "sheet": "S-03",
+  "page": "syn2_p04",
+  "q": "図番S-03「2階伏図」に記入されている符号G3は何箇所？",
+  "a": "2",
+  "kind": "num",
+  "id": "syn2-q29"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn3_p05",
+  "q": "図番S-01「柱リスト」で、3階の柱C3の断面寸法(B×D)は？",
+  "a": "750×850",
+  "kind": "text",
+  "id": "syn3-q00"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn3_p11",
+  "q": "図番S-02「梁リスト」で、3階の梁B1の断面寸法(B×D)は？",
+  "a": "300×600",
+  "kind": "text",
+  "id": "syn3-q01"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn3_p11",
+  "q": "図番S-02「梁リスト」で、4階の梁B1の断面寸法(B×D)は？",
+  "a": "300×600",
+  "kind": "text",
+  "id": "syn3-q02"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn3_p05",
+  "q": "図番S-01「柱リスト」で、4階の柱C2の断面寸法(B×D)は？",
+  "a": "700×700",
+  "kind": "text",
+  "id": "syn3-q03"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn3_p05",
+  "q": "図番S-01「柱リスト」で、1階の柱C3の断面寸法(B×D)は？",
+  "a": "800×900",
+  "kind": "text",
+  "id": "syn3-q04"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn3_p11",
+  "q": "図番S-02「梁リスト」で、R階の梁G1の断面寸法(B×D)は？",
+  "a": "400×800",
+  "kind": "text",
+  "id": "syn3-q05"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-02",
+  "page": "syn3_p11",
+  "q": "図番S-02「梁リスト」で、2階の梁G3の断面寸法(B×D)は？",
+  "a": "400×750",
+  "kind": "text",
+  "id": "syn3-q06"
+ },
+ {
+  "doc": "syn3",
+  "type": "dimension",
+  "sheet": "S-01",
+  "page": "syn3_p05",
+  "q": "図番S-01「柱リスト」で、2階の柱C2の断面寸法(B×D)は？",
+  "a": "750×750",
+  "kind": "text",
+  "id": "syn3-q07"
+ },
+ {
+  "doc": "syn3",
+  "type": "value",
+  "sheet": "S-12",
+  "page": "syn3_p12",
+  "q": "図番S-12「X3通り軸組図」で、2FLから3FLまでの階高(mm)は？",
+  "a": "3600",
+  "kind": "num",
+  "id": "syn3-q08"
+ },
+ {
+  "doc": "syn3",
+  "type": "value",
+  "sheet": "S-03",
+  "page": "syn3_p10",
+  "q": "図番S-03「2階伏図」で、X3通りとX4通りの間の寸法(mm)は？",
+  "a": "6000",
+  "kind": "num",
+  "id": "syn3-q09"
+ },
+ {
+  "doc": "syn3",
+  "type": "value",
+  "sheet": "S-06",
+  "page": "syn3_p06",
+  "q": "図番S-06「R階伏図」で、X1通りとX2通りの間の寸法(mm)は？",
+  "a": "8000",
+  "kind": "num",
+  "id": "syn3-q10"
+ },
+ {
+  "doc": "syn3",
+  "type": "value",
+  "sheet": "S-09",
+  "page": "syn3_p09",
+  "q": "図番S-09「Y3通り軸組図」で、4FLからRFLまでの階高(mm)は？",
+  "a": "3800",
+  "kind": "num",
+  "id": "syn3-q11"
+ },
+ {
+  "doc": "syn3",
+  "type": "value",
+  "sheet": "S-12",
+  "page": "syn3_p12",
+  "q": "図番S-12「X3通り軸組図」で、1FLから2FLまでの階高(mm)は？",
+  "a": "4200",
+  "kind": "num",
+  "id": "syn3-q12"
+ },
+ {
+  "doc": "syn3",
+  "type": "value",
+  "sheet": "S-12",
+  "page": "syn3_p12",
+  "q": "図番S-12「X3通り軸組図」で、3FLから4FLまでの階高(mm)は？",
+  "a": "3600",
+  "kind": "num",
+  "id": "syn3-q13"
+ },
+ {
+  "doc": "syn3",
+  "type": "identification",
+  "sheet": "S-05",
+  "page": "syn3_p08",
+  "q": "図番S-05「4階伏図」で、X4通りとY2通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn3-q14"
+ },
+ {
+  "doc": "syn3",
+  "type": "identification",
+  "sheet": "S-09",
+  "page": "syn3_p09",
+  "q": "図番S-09の図面名称は？",
+  "a": "Y3通り軸組図",
+  "kind": "text",
+  "id": "syn3-q15"
+ },
+ {
+  "doc": "syn3",
+  "type": "identification",
+  "sheet": "S-02",
+  "page": "syn3_p11",
+  "q": "図番S-02の図面名称は？",
+  "a": "梁リスト",
+  "kind": "text",
+  "id": "syn3-q16"
+ },
+ {
+  "doc": "syn3",
+  "type": "identification",
+  "sheet": "S-06",
+  "page": "syn3_p06",
+  "q": "図番S-06「R階伏図」で、X2通りとY1通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn3-q17"
+ },
+ {
+  "doc": "syn3",
+  "type": "identification",
+  "sheet": "S-03",
+  "page": "syn3_p10",
+  "q": "図番S-03「2階伏図」で、X1通りとY2通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn3-q18"
+ },
+ {
+  "doc": "syn3",
+  "type": "identification",
+  "sheet": "S-03",
+  "page": "syn3_p10",
+  "q": "図番S-03「2階伏図」で、X2通りとY1通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn3-q19"
+ },
+ {
+  "doc": "syn3",
+  "type": "identification",
+  "sheet": "S-06",
+  "page": "syn3_p06",
+  "q": "図番S-06「R階伏図」で、X2通りとY3通りの交点にある柱の符号は？",
+  "a": "C2",
+  "kind": "text",
+  "id": "syn3-q20"
+ },
+ {
+  "doc": "syn3",
+  "type": "specification",
+  "sheet": "S-02",
+  "page": "syn3_p11",
+  "q": "図番S-02「梁リスト」で、梁G4の上端筋は？",
+  "a": "4-D25",
+  "kind": "text",
+  "id": "syn3-q21"
+ },
+ {
+  "doc": "syn3",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn3_p05",
+  "q": "図番S-01「柱リスト」で、4階の柱C1の主筋は？",
+  "a": "12-D25",
+  "kind": "text",
+  "id": "syn3-q22"
+ },
+ {
+  "doc": "syn3",
+  "type": "specification",
+  "sheet": "S-06",
+  "page": "syn3_p06",
+  "q": "図番S-06「R階伏図」の縮尺は？",
+  "a": "1/150",
+  "kind": "text",
+  "id": "syn3-q23"
+ },
+ {
+  "doc": "syn3",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn3_p05",
+  "q": "図番S-01「柱リスト」で、4階の柱C2の帯筋は？",
+  "a": "D13@100",
+  "kind": "text",
+  "id": "syn3-q24"
+ },
+ {
+  "doc": "syn3",
+  "type": "specification",
+  "sheet": "S-01",
+  "page": "syn3_p05",
+  "q": "図番S-01「柱リスト」で、1階の柱C1の帯筋は？",
+  "a": "D13@100",
+  "kind": "text",
+  "id": "syn3-q25"
+ },
+ {
+  "doc": "syn3",
+  "type": "count",
+  "sheet": "S-04",
+  "page": "syn3_p07",
+  "q": "図番S-04「3階伏図」に記入されている符号C2は何箇所？",
+  "a": "5",
+  "kind": "num",
+  "id": "syn3-q26"
+ },
+ {
+  "doc": "syn3",
+  "type": "count",
+  "sheet": "S-10",
+  "page": "syn3_p04",
+  "q": "図番S-10「X1通り軸組図」に記入されている符号C1は何箇所？",
+  "a": "7",
+  "kind": "num",
+  "id": "syn3-q27"
+ },
+ {
+  "doc": "syn3",
+  "type": "count",
+  "sheet": "S-05",
+  "page": "syn3_p08",
+  "q": "図番S-05「4階伏図」に記入されている符号G3は何箇所？",
+  "a": "4",
+  "kind": "num",
+  "id": "syn3-q28"
+ },
+ {
+  "doc": "syn3",
+  "type": "count",
+  "sheet": "S-06",
+  "page": "syn3_p06",
+  "q": "図番S-06「R階伏図」に記入されている符号G4は何箇所？",
+  "a": "4",
+  "kind": "num",
+  "id": "syn3-q29"
+ }
+]
