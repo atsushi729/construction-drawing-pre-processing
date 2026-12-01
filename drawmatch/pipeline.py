@@ -157,6 +157,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
 
     # 5) 符号の合議・リストとの結合・寸法照合
     tindex = {(t["kind"], t["mark"], t["floor"]): t for t in types}
+    listed_kinds = {t["kind"] for t in types}   # リスト定義を読めた種別。読めていない種別は未定義を判定しない
     by_id = {a["id"]: a for a in apps}
     for inst in instances.values():
         labs = [(by_id[a]["label"], by_id[a]["sheet"]) for a in inst["apps"] if by_id[a]["label"]]
@@ -176,7 +177,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
                                            for a in inst["apps"]]})
         t = tindex.get((inst["kind"], inst["mark"], inst["floor"])) if inst["mark"] else None
         inst["type"] = {k: t[k] for k in ("mark", "floor", "B", "D", "sheet")} if t else None
-        if inst["mark"] and not t:
+        if inst["mark"] and not t and inst["kind"] in listed_kinds:
             conflicts.append({"type": "undefined_mark", "instance": inst["id"],
                               "detail": {"mark": inst["mark"], "floor": inst["floor"]},
                               "evidence": [{"sheet": by_id[a]["sheet"], "bbox": by_id[a]["bbox"]} for a in inst["apps"]]})
