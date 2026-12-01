@@ -14,19 +14,26 @@ from scipy.optimize import linear_sum_assignment
 
 from .extract import MM, PageData
 
-MARK_RE = re.compile(r"^(C|G|B|FG|CG|SC|S)\d+[A-Za-z]?$")
+# 符号。梁は天端レベルを括弧書きで添えることがある: G22(+490), B50A(-10~-1210)
+MARK_RE = re.compile(r"^((C|G|B|FG|FB|FCG|FCB|CG|SC|S)\d+[A-Za-z]?)(?:\(([+\-]?\d+(?:~[+\-]?\d+)?)\))?$")
 
 
 def mark_kind(text: str):
     m = MARK_RE.match(text)
     if not m:
         return None
-    p = m.group(1)
+    p = m.group(2)
     if p in ("C", "SC"):
         return "column"
-    if p in ("G", "B", "FG", "CG"):
+    if p in ("G", "B", "FG", "FB", "FCG", "FCB", "CG"):
         return "beam"
     return "slab"
+
+
+def mark_name(text: str) -> str:
+    """括弧書きの天端レベルを除いた符号(G22(+490) → G22)。"""
+    m = MARK_RE.match(text)
+    return m.group(1) if m else text
 
 
 @dataclass
@@ -96,7 +103,7 @@ def associate_labels(members: list[Member], pd: PageData, gate_mm=9.0, method="h
             rows, cols = linear_sum_assignment(Cg)
             pairs = [(r, c) for r, c in zip(rows, cols) if Cg[r, c] < big]
         for li, mi in pairs:
-            ms[mi].label = ls[li].text
+            ms[mi].label = mark_name(ls[li].text)
             ms[mi].label_bbox = ls[li].bbox
             ms[mi].assoc_cost_mm = round(float(C[li, mi]), 2)
 
