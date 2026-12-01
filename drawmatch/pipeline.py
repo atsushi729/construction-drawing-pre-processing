@@ -17,7 +17,7 @@ import numpy as np
 import pymupdf
 from scipy.optimize import linear_sum_assignment
 
-from .detect import associate_labels, detect_elev, detect_plan
+from .detect import associate_labels, detect_elev, detect_plan_members
 from .extract import MM, classify, load_page, norm_sheet_no, read_title_block
 from .register import (level_key, natural_key, refit_with_global, register_elev, register_plan, split_views,
                        view_title)
@@ -124,7 +124,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
         if info["kind"] == "plan" and r:
             li = levels_order.index(info["level"])
             story = levels_order[li - 1][:-1] if plan_column_story == "below" and li > 0 else info["level"][:-1]
-            members = detect_plan(pd, r, info["level"], story)
+            members = detect_plan_members(pd, r, info["level"], story)
         elif info["kind"] == "elev" and r:
             fam_axis = "X" if family.get(info["frame"], "H" if info["frame"].startswith("Y") else "V") == "H" else "Y"
             members = detect_elev(pd, r, info["frame"], fam_axis, levels_order)
@@ -132,7 +132,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
             for t in parse_schedule(pd, "column" if info["kind"] == "col_list" else "beam"):
                 t["sheet"] = sn
                 types.append(t)
-        if members:
+        if members and all(m.label is None for m in members):   # 図形から検出した部材に符号を割り当てる
             associate_labels(members, pd, method=assoc_method)
         for k, m in enumerate(members):
             g = _global_xy(m, info, grid_coord, family)

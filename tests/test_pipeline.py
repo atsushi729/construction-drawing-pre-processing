@@ -164,6 +164,56 @@ def test_cad_style_plan_views():
         [("C-12-1", "plan", "2FL"), ("C-12-2", "plan", "3FL")]
 
 
+def test_plan_members_from_marks():
+    """柱が閉じた図形で描かれていない伏図では、符号の文字と通り芯から柱・梁を決める
+    (配置は実図面 C-12 の1階柱壁2階床梁伏図にならう)。"""
+    from drawmatch.detect import detect_plan_members
+    from drawmatch.extract import MM, PageData, Span
+    from drawmatch.register import AxisMap
+    s = MM / 400
+
+    def axis(coords, a, sign, ax):
+        return AxisMap(list(coords), coords, a, s, sign, "dims", 0, axis=ax)
+    mx = axis({"X1a": 0, "X1b": 3000, "X2a": 8400, "X2b": 11400}, 100, 1, "x")
+    my = axis({"Y1a": 0, "Y2a": 6000, "Y1b": 9000, "Y2b": 15000}, 700, -1, "y")
+    pd = PageData(0, 1191, 842)
+
+    def put(text, X, Y, vertical=False):   # 建物座標(mm)に文字を置く
+        x, y = mx.to_pt(X), my.to_pt(Y)
+        pd.spans.append(Span(text, x - 3, y - 2, x + 3, y + 2, vertical=vertical))
+    put("C1", 1124, 816)            # X1a/Y1a の柱(符号は交点の右上)
+    put("C21", 4280, 9816)          # X1b/Y1b の柱(B棟: b系列の通り芯を優先)
+    put("C2", 9232, 6814)           # X2a/Y2a の柱
+    put("G2(-1210)", 4200, 450)     # Y1a 上の X1a-X2a の大梁(A棟の梁は a 系列のスパン)
+    put("C24", 9232, 9816)          # B棟の Y1b 上でも、a 系列の X2a に柱がある
+    put("C23", 12554, 9816)         # X2b/Y1b の柱
+    put("G22(+490)", 6200, 9480)    # Y1b 上の X1b-X2b の大梁 → 柱で区切られて X1b-X2a
+    put("G23", 9979, 9480)          # 同じ通りの X2a-X2b の大梁
+    put("G11", 137, 3000, vertical=True)    # X1a 上の Y1a-Y2a の大梁
+    put("B50A", 5153, 3000, vertical=True)  # 通り芯から外れた小梁
+    put("B10", 9000, 12000)                 # B棟の横方向の小梁(X方向で最も近い通り芯は a 系列の X2a)
+    ms = detect_plan_members(pd, {"x": mx, "y": my}, "2FL", "1F")
+    got = {m.label: m.key for m in ms}
+    assert got["C1"] == ("column", "1F", "X1a", "Y1a")
+    assert got["C21"] == ("column", "1F", "X1b", "Y1b")
+    assert got["C2"] == ("column", "1F", "X2a", "Y2a")
+    assert got["G2"] == ("beam", "2FL", "Y1a", "X1a", "X2a")
+    assert got["C24"] == ("column", "1F", "X2a", "Y1b")
+    assert got["G22"] == ("beam", "2FL", "Y1b", "X1b", "X2a")
+    assert got["G23"] == ("beam", "2FL", "Y1b", "X2a", "X2b")
+    assert got["G11"] == ("beam", "2FL", "X1a", "Y1a", "Y2a")
+    assert got["B50A"] == ("beam", "2FL", "X1a~X2a", "Y1a", "Y2a")
+    assert got["B10"] == ("beam", "2FL", "Y1b~Y2b", "X1b", "X2b")
+    # 柱を描かない基礎梁の伏図(1階床梁伏図)も、梁の符号から決める
+    pd.spans = []
+    put("FG13", 4200, 450)
+    put("FB1(+2490)", 137, 3000, vertical=True)
+    put("FCG2(+1990)", 5153, 3000, vertical=True)
+    got = {m.label: m.key for m in detect_plan_members(pd, {"x": mx, "y": my}, "1FL", "1F")}
+    assert got == {"FG13": ("beam", "1FL", "Y1a", "X1a", "X2a"), "FB1": ("beam", "1FL", "X1a", "Y1a", "Y2a"),
+                   "FCG2": ("beam", "1FL", "X1a~X2a", "Y1a", "Y2a")}
+
+
 def test_search_forms():
     res, _, db = _run("clean", 1)
     col = next(i for i in res["instances"].values() if i["kind"] == "column")
