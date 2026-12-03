@@ -14,19 +14,26 @@ from scipy.optimize import linear_sum_assignment
 
 from .extract import MM, PageData
 
-MARK_RE = re.compile(r"^(C|G|B|FG|CG|SC|S)\d+[A-Za-z]?$")
+# 符号。梁は天端レベルを括弧書きで添えることがある: G22(+490), B50A(-10~-1210)
+MARK_RE = re.compile(r"^((C|G|B|FG|FB|FCG|FCB|CG|SC|S)\d+[A-Za-z]?)(?:\(([+\-]?\d+(?:~[+\-]?\d+)?)\))?$")
 
 
 def mark_kind(text: str):
     m = MARK_RE.match(text)
     if not m:
         return None
-    p = m.group(1)
+    p = m.group(2)
     if p in ("C", "SC"):
         return "column"
-    if p in ("G", "B", "FG", "CG"):
+    if p in ("G", "B", "FG", "FB", "FCG", "FCB", "CG"):
         return "beam"
     return "slab"
+
+
+def mark_name(text: str) -> str:
+    """括弧書きの天端レベルを除いた符号(G22(+490) → G22)。"""
+    m = MARK_RE.match(text)
+    return m.group(1) if m else text
 
 
 @dataclass
@@ -96,7 +103,7 @@ def associate_labels(members: list[Member], pd: PageData, gate_mm=9.0, method="h
             rows, cols = linear_sum_assignment(Cg)
             pairs = [(r, c) for r, c in zip(rows, cols) if Cg[r, c] < big]
         for li, mi in pairs:
-            ms[mi].label = ls[li].text
+            ms[mi].label = mark_name(ls[li].text)
             ms[mi].label_bbox = ls[li].bbox
             ms[mi].assoc_cost_mm = round(float(C[li, mi]), 2)
 
@@ -181,6 +188,188 @@ def detect_plan(pd: PageData, reg, level: str, column_story: str | None, grid_to
                     out.append(Member("beam", bbox, center, {"B": round(gap_mm)}, key, level, orient=orient))
                     break
     return out
+
+
+def _series(label: str) -> str:
+    return re.match(r"^[A-Z]*\d*(.*)$", label).group(1)
+
+
+def _nearest(m, c, tol, series=None):
+    """c に最も近い通り芯。series の通り芯を優先し、tol 以内になければ他の系列も見る。"""
+    groups = [[l for l in m.labels if _series(l) == series], m.labels] if series is not None else [m.labels]
+    for ls in groups:
+        if ls:
+            best = min(ls, key=lambda l: abs(m.coords[l] - c))
+            if abs(m.coords[best] - c) <= tol:
+                return best
+    return None
+
+
+def _bay(m, c, series=None):
+    """c を挟む隣り合う通り芯。series の通り芯だけで挟めればそれを使う。"""
+    groups = [[l for l in m.labels if _series(l) == series], m.labels] if series is not None else [m.labels]
+    for ls in groups:
+        ls = sorted(ls, key=lambda l: m.coords[l])
+        for a, b in zip(ls, ls[1:]):
+            if m.coords[a] <= c <= m.coords[b]:
+                return a, b
+    return None
+
+
+def _between(m, c, labels):
+    """labels(通り芯)のうち、c を挟む隣り合う2本。"""
+    ls = sorted(labels, key=lambda l: m.coords[l])
+    for a, b in zip(ls, ls[1:]):
+        if m.coords[a] <= c <= m.coords[b]:
+            return a, b
+    return None
+
+
+def _region_series(mx, my, X, Y, margin=1500):
+    """点(X, Y)を含む建物の通り芯の系列。系列ごとの通り芯が囲む範囲(margin だけ広げる)に
+    点が入る系列のうち、範囲が最も狭いもの。なければ None(全系列を使う)。"""
+    best = None
+    for sr in {_series(l) for l in mx.labels} & {_series(l) for l in my.labels}:
+        xs = [mx.coords[l] for l in mx.labels if _series(l) == sr]
+        ys = [my.coords[l] for l in my.labels if _series(l) == sr]
+        if len(xs) < 2 or len(ys) < 2:
+            continue
+        if min(xs) - margin <= X <= max(xs) + margin and min(ys) - margin <= Y <= max(ys) + margin:
+            area = (max(xs) - min(xs)) * (max(ys) - min(ys))
+            if best is None or area < best[0]:
+                best = (area, sr)
+    return best[1] if best else None
+
+
+def detect_plan_by_marks(pd: PageData, reg, level: str, column_story: str | None,
+                         col_tol=1800, beam_tol=1200) -> list[Member]:
+    """符号の文字と通り芯から柱・梁を決める。柱や梁が閉じた図形で描かれず、壁の線と重なる
+    CAD図面向け。柱の符号は通り芯の交点の近く、梁の符号は梁が載る通り芯のすぐ脇
+    (横書き=横方向の梁、縦書き=縦方向の梁)のスパン中ほどにある前提。
+    建物ごとに通り芯の系列(X1a, X1b…)が分かれる図面では、同じ系列の通り芯を優先する。
+    梁のスパンは、その通りに柱があれば柱のある通り芯で区切る(梁は柱と柱の間に架かるため)。"""
+    mx, my = reg["x"], reg["y"]
+    if not mx or not my:
+        return []
+    env = _envelope(mx, my, margin_mm=2000)   # 端の通り芯の柱の符号は、交点の右上で通り芯の外にはみ出す
+    out = []
+    cols_on = {}   # 通り芯 -> その通り上で柱がある、直交する通り芯
+    marks = [sp for sp in pd.spans if mark_kind(sp.text) in ("column", "beam") and _inside(sp.bbox, env)]
+    for sp in sorted(marks, key=lambda sp: mark_kind(sp.text) != "column"):   # 柱を先に決める
+        kind = mark_kind(sp.text)
+        X, Y = mx.to_mm(sp.cx), my.to_mm(sp.cy)
+        mark = mark_name(sp.text)
+        sr = _region_series(mx, my, X, Y)
+        if kind == "column":
+            if sp.vertical:
+                continue
+            gy = _nearest(my, Y, col_tol, sr)
+            gx = _nearest(mx, X, col_tol, sr)
+            if gx and gy:
+                key = ("column", column_story, gx, gy)
+                cx, cy = mx.coords[gx], my.coords[gy]
+                cols_on.setdefault(gx, set()).add(gy)
+                cols_on.setdefault(gy, set()).add(gx)
+            else:
+                key, cx, cy = None, X, Y
+            px, py = mx.to_pt(cx), my.to_pt(cy)
+            bbox = [min(px, sp.x0), min(py, sp.y0), max(px, sp.x1), max(py, sp.y1)]
+            m = Member("column", bbox, {"X": round(cx), "Y": round(cy)}, {}, key, column_story)
+        else:
+            # 横書き: 横方向(X方向)の梁で、Y通りの脇に符号がある。縦書きはその逆
+            amap, omap, a, o = (mx, my, X, Y) if not sp.vertical else (my, mx, Y, X)
+            line = _nearest(omap, o, beam_tol, sr)
+            span = _between(amap, a, cols_on.get(line, ())) or _bay(amap, a, sr)
+            if span is None:
+                continue
+            if line:
+                key = ("beam", level, line, *span)
+                oc = omap.coords[line]
+            else:
+                bay = _bay(omap, o, sr)
+                key = ("beam", level, f"{bay[0]}~{bay[1]}" if bay else f"@{round(o)}", *span)
+                oc = o
+            c0, c1 = amap.coords[span[0]], amap.coords[span[1]]
+            p0, p1, po = amap.to_pt(c0), amap.to_pt(c1), omap.to_pt(oc)
+            if not sp.vertical:
+                bbox = [min(p0, p1), min(po, sp.y0), max(p0, p1), max(po, sp.y1)]
+                center = {"X": round((c0 + c1) / 2), "Y": round(oc)}
+            else:
+                bbox = [min(po, sp.x0), min(p0, p1), max(po, sp.x1), max(p0, p1)]
+                center = {"X": round(oc), "Y": round((c0 + c1) / 2)}
+            m = Member("beam", bbox, center, {}, key, level, orient="v" if sp.vertical else "h")
+        m.label, m.label_bbox = mark, sp.bbox
+        m.assoc_cost_mm = round(_pt_rect_dist(sp.cx, sp.cy, m.bbox) / MM, 2)
+        out.append(m)
+    return out
+
+
+def detect_plan_members(pd: PageData, reg, level: str, column_story: str | None) -> list[Member]:
+    """伏図の部材。図形で柱が見つからない図面(柱の符号の半分未満、または柱がなく梁の符号だけある)
+    では、符号の文字から決める。
+    図形から検出したときは、符号の割り当て(associate_labels)が別に要る。"""
+    members = detect_plan(pd, reg, level, column_story)
+    n_marks = sum(mark_kind(sp.text) == "column" and not sp.vertical for sp in pd.spans)
+    n_cols = sum(m.kind == "column" for m in members)
+    # 柱を描かない基礎梁の伏図では、柱の符号も図形の柱もなく、梁の符号だけがある
+    beams_only = n_marks == 0 and n_cols == 0 and any(mark_kind(sp.text) == "beam" for sp in pd.spans)
+    if (n_marks and n_cols < 0.5 * n_marks) or beams_only:
+        return detect_plan_by_marks(pd, reg, level, column_story)
+    return members
+
+
+def detect_elev_by_marks(pd: PageData, reg, frame: str, frame_axis: str, col_tol=1800, beam_tol=1200):
+    """軸組図の柱・梁を符号の文字から決める。柱の符号は柱の脇の階の途中、梁の符号は梁が載る階の線の
+    すぐ上(基礎梁は下)にある前提。梁のスパンは、この図で柱がある通り芯で区切る。"""
+    mu, mz = reg["u"], reg["z"]
+    if not mu or not mz:
+        return []
+    env = _envelope(mu, mz, margin_mm=2000)
+    lvls = sorted(mz.coords.items(), key=lambda t: t[1])   # [(階, z)]
+    sr = _series(frame)
+    marks = [sp for sp in pd.spans if mark_kind(sp.text) in ("column", "beam") and not sp.vertical
+             and _inside(sp.bbox, env)]
+    out, col_grids = [], set()
+    for sp in sorted(marks, key=lambda sp: mark_kind(sp.text) != "column"):   # 柱を先に決める
+        U, Z = mu.to_mm(sp.cx), mz.to_mm(sp.cy)
+        if mark_kind(sp.text) == "column":
+            g = _nearest(mu, U, col_tol, sr)
+            below = [(n, z) for n, z in lvls if z <= Z]
+            story = below[-1][0][:-1] if below and len(below) < len(lvls) else None   # "2FL" -> "2F"
+            if g:
+                col_grids.add(g)
+            key = ("column", story) + ((g, frame) if frame_axis == "X" else (frame, g)) if g and story else None
+            uc = mu.coords[g] if g else U
+            pu = mu.to_pt(uc)
+            bbox = [min(pu, sp.x0), sp.y0, max(pu, sp.x1), sp.y1]
+            m = Member("column", bbox, {"U": round(uc), "Z": round(Z)}, {}, key, story)
+        else:
+            lv = min(lvls, key=lambda t: abs(t[1] - Z))
+            if abs(lv[1] - Z) > beam_tol:
+                continue
+            span = _between(mu, U, col_grids) or _bay(mu, U, sr)
+            if span is None:
+                continue
+            key = ("beam", lv[0], frame, *span)
+            p0, p1, pz = mu.to_pt(mu.coords[span[0]]), mu.to_pt(mu.coords[span[1]]), mz.to_pt(lv[1])
+            bbox = [min(p0, p1), min(pz, sp.y0), max(p0, p1), max(pz, sp.y1)]
+            m = Member("beam", bbox, {"U": round((mu.coords[span[0]] + mu.coords[span[1]]) / 2), "Z": round(lv[1])},
+                       {}, key, lv[0], orient="h")
+        m.label, m.label_bbox = mark_name(sp.text), sp.bbox
+        m.assoc_cost_mm = round(_pt_rect_dist(sp.cx, sp.cy, m.bbox) / MM, 2)
+        out.append(m)
+    return out
+
+
+def detect_elev_members(pd: PageData, reg, frame: str, frame_axis: str, levels_order: list) -> list[Member]:
+    """軸組図の部材。図形で柱が見つからない図面では、符号の文字から決める(detect_plan_members と同じ基準)。"""
+    members = detect_elev(pd, reg, frame, frame_axis, levels_order)
+    n_marks = sum(mark_kind(sp.text) == "column" and not sp.vertical for sp in pd.spans)
+    n_cols = sum(m.kind == "column" for m in members)
+    beams_only = n_marks == 0 and n_cols == 0 and any(mark_kind(sp.text) == "beam" for sp in pd.spans)
+    if (n_marks and n_cols < 0.5 * n_marks) or beams_only:
+        return detect_elev_by_marks(pd, reg, frame, frame_axis)
+    return members
 
 
 def detect_elev(pd: PageData, reg, frame: str, frame_axis: str, levels_order: list, grid_tol=400):

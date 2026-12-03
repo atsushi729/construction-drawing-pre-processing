@@ -17,9 +17,10 @@ import numpy as np
 import pymupdf
 from scipy.optimize import linear_sum_assignment
 
-from .detect import associate_labels, detect_elev, detect_plan
+from .detect import associate_labels, detect_elev_members, detect_plan_members
 from .extract import MM, classify, load_page, norm_sheet_no, read_title_block
-from .register import level_key, natural_key, refit_with_global, register_elev, register_plan
+from .register import (level_key, natural_key, refit_with_global, register_elev, register_plan, split_views,
+                       view_title)
 from .schedule import parse_schedule
 
 SIZE_TOL = 30  # mm
@@ -28,13 +29,23 @@ SIZE_TOL = 30  # mm
 def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_story="below",
             global_refit=True) -> dict:
     doc = pymupdf.open(pdf_path)
-    pages = [load_page(p, i) for i, p in enumerate(doc)]
-    sheets = []
-    for pd in pages:
-        info = classify(read_title_block(pd))
-        info["sheet_no"] = norm_sheet_no(info.get("sheet_no")) or f"P{pd.index + 1}"
-        info["page"] = pd.index
-        sheets.append(info)
+    # 1ページに複数の図があれば、図ごとに1シートとして扱う(図番に枝番 -1, -2… を付ける)。
+    # 以降の pages は、シートと同じ並びの図ごとの PageData。
+    sheets, pages = [], []
+    for i, p in enumerate(doc):
+        pd = load_page(p, i)
+        tb = read_title_block(pd)
+        sn = norm_sheet_no(tb.get("sheet_no")) or f"P{pd.index + 1}"
+        views = split_views(pd)
+        if len(views) == 1:
+            info = classify(tb)
+            info.update(sheet_no=sn, page=pd.index)
+            sheets.append(info); pages.append(pd)
+            continue
+        for k, vpd in enumerate(views, 1):
+            info = classify({"title": view_title(vpd), "scale": tb.get("scale")})
+            info.update(sheet_no=f"{sn}-{k}", page=pd.index)
+            sheets.append(info); pages.append(vpd)
 
     conflicts, references, notes = [], [], []
     regs = {}
@@ -77,24 +88,22 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
     level_z = {n: statistics.median(v) for n, v in level_z.items()}
 
     # 2) 通り芯台帳（シート間で同じ通り芯の座標が一致しているか）
+    # シートごとに原点(座標0の通り芯)が違うことがあるので、共通する通り芯で位置をそろえてから比べる
     grid_obs = defaultdict(list)   # label -> [(sheet, family, coord)]
-    for info in sheets:
-        r = regs.get(info["sheet_no"])
-        if not r:
-            continue
-        if info["kind"] == "plan":
-            for fam, m in (("V", r["x"]), ("H", r["y"])):
-                if m:
-                    for l, c in m.coords.items():
-                        grid_obs[l].append((info["sheet_no"], fam, c))
+    plan_axes = [(info["sheet_no"], fam, m) for info in sheets if info["kind"] == "plan" and regs.get(info["sheet_no"])
+                 for fam, m in (("V", regs[info["sheet_no"]]["x"]), ("H", regs[info["sheet_no"]]["y"])) if m]
+    for (sn, fam, m), off in zip(plan_axes, align_grid_axes([m.coords for _, _, m in plan_axes])):
+        for l, c in m.coords.items():
+            grid_obs[l].append((sn, fam, c + off))
     family = {l: Counter(f for _, f, _ in obs).most_common(1)[0][0] for l, obs in grid_obs.items()}
     grid_coord = {l: statistics.median(c for _, _, c in obs) for l, obs in grid_obs.items()}
     for info in sheets:
         r = regs.get(info["sheet_no"])
         if info["kind"] == "elev" and r and r["u"]:
             fam = "V" if family.get(info["frame"]) == "H" else "H"
+            r["u_offset"] = align_grid_axes([r["u"].coords], ref=grid_coord)[0]
             for l, c in r["u"].coords.items():
-                grid_obs[l].append((info["sheet_no"], fam, c + (grid_coord.get(r["u"].labels[0], 0))))
+                grid_obs[l].append((info["sheet_no"], fam, c + r["u_offset"]))
     for l, obs in grid_obs.items():
         cs = [c for _, _, c in obs]
         med = statistics.median(cs)
@@ -113,18 +122,18 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
         if info["kind"] == "plan" and r:
             li = levels_order.index(info["level"])
             story = levels_order[li - 1][:-1] if plan_column_story == "below" and li > 0 else info["level"][:-1]
-            members = detect_plan(pd, r, info["level"], story)
+            members = detect_plan_members(pd, r, info["level"], story)
         elif info["kind"] == "elev" and r:
             fam_axis = "X" if family.get(info["frame"], "H" if info["frame"].startswith("Y") else "V") == "H" else "Y"
-            members = detect_elev(pd, r, info["frame"], fam_axis, levels_order)
+            members = detect_elev_members(pd, r, info["frame"], fam_axis, levels_order)
         elif info["kind"] in ("col_list", "beam_list"):
             for t in parse_schedule(pd, "column" if info["kind"] == "col_list" else "beam"):
                 t["sheet"] = sn
                 types.append(t)
-        if members:
+        if members and all(m.label is None for m in members):   # 図形から検出した部材に符号を割り当てる
             associate_labels(members, pd, method=assoc_method)
         for k, m in enumerate(members):
-            g = _global_xy(m, info, grid_coord, family)
+            g = _global_xy(m, info, grid_coord, family, (r or {}).get("u_offset", 0))
             apps.append({"id": f"{sn}#{k}", "sheet": sn, "page": info["page"], "kind": m.kind,
                          "key": m.key, "floor": m.floor, "bbox": [round(v, 2) for v in m.bbox],
                          "center": m.center_mm, "xy": g, "measured": m.measured, "label": m.label,
@@ -146,6 +155,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
 
     # 5) 符号の合議・リストとの結合・寸法照合
     tindex = {(t["kind"], t["mark"], t["floor"]): t for t in types}
+    listed_kinds = {t["kind"] for t in types}   # リスト定義を読めた種別。読めていない種別は未定義を判定しない
     by_id = {a["id"]: a for a in apps}
     for inst in instances.values():
         labs = [(by_id[a]["label"], by_id[a]["sheet"]) for a in inst["apps"] if by_id[a]["label"]]
@@ -165,7 +175,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
                                            for a in inst["apps"]]})
         t = tindex.get((inst["kind"], inst["mark"], inst["floor"])) if inst["mark"] else None
         inst["type"] = {k: t[k] for k in ("mark", "floor", "B", "D", "sheet")} if t else None
-        if inst["mark"] and not t:
+        if inst["mark"] and not t and inst["kind"] in listed_kinds:
             conflicts.append({"type": "undefined_mark", "instance": inst["id"],
                               "detail": {"mark": inst["mark"], "floor": inst["floor"]},
                               "evidence": [{"sheet": by_id[a]["sheet"], "bbox": by_id[a]["bbox"]} for a in inst["apps"]]})
@@ -207,8 +217,8 @@ def _reg_summary(r):
     return out
 
 
-def _global_xy(m, info, grid_coord, family):
-    """出現を建物の平面座標(X,Y)に置く（キー無しの照合用）。"""
+def _global_xy(m, info, grid_coord, family, u_offset=0):
+    """出現を建物の平面座標(X,Y)に置く（キー無しの照合用）。u_offset は軸組図の横方向の原点のずれ。"""
     c = m.center_mm
     if "X" in c:
         return {"X": c["X"], "Y": c["Y"]}
@@ -216,8 +226,30 @@ def _global_xy(m, info, grid_coord, family):
     if fc is None:
         return None
     if family.get(info["frame"]) == "H":
-        return {"X": c["U"], "Y": fc}
-    return {"X": fc, "Y": c["U"]}
+        return {"X": c["U"] + u_offset, "Y": fc}
+    return {"X": fc, "Y": c["U"] + u_offset}
+
+
+def align_grid_axes(axes: list[dict], ref: dict | None = None) -> list[float]:
+    """通り芯座標({通り芯: mm})の組ごとに、原点のずれ(足す量)を求める。
+    通り芯の多い組から順に台帳に加え、各組は先頭(座標0)の通り芯が台帳にあればそれに合わせ、
+    なければ台帳と共通する通り芯のずれの中央値で合わせる。共通する通り芯がなければ 0。
+    ref を渡すと、その台帳に合わせるだけで台帳は更新しない。"""
+    glob = dict(ref or {})
+    offs = [0.0] * len(axes)
+    for i in sorted(range(len(axes)), key=lambda i: -len(axes[i])):
+        coords = axes[i]
+        first = min(coords, key=coords.get)
+        if first in glob:
+            off = glob[first] - coords[first]
+        else:
+            shared = [glob[l] - c for l, c in coords.items() if l in glob]
+            off = statistics.median(shared) if shared else 0.0
+        offs[i] = off
+        if ref is None:
+            for l, c in coords.items():
+                glob.setdefault(l, c + off)
+    return offs
 
 
 def build_instances(apps):
