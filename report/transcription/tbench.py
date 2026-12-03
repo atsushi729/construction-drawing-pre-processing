@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import base64
+import zlib
 import hashlib
 import io
 import json
@@ -119,7 +120,7 @@ def render(p: Page, cond: str) -> Image.Image:
         pix = page.get_pixmap(dpi=CAD_DPI, colorspace=pymupdf.csGRAY)
         im = Image.frombytes("L", (pix.width, pix.height), pix.samples)
     elif cond == "scan":
-        im = degrade(page, seed=hash(p.key) % 10_000)
+        im = degrade(page, seed=zlib.crc32(p.key.encode()) % 10_000)  # 注: 本報告のscan画像は hash() 由来のシードで生成済み（.cache に保存）
     else:
         raise ValueError(cond)
     im.save(path)
@@ -334,8 +335,105 @@ def run_vlm_tiled(im: Image.Image, overlap=0.06) -> list[Item]:
     return items
 
 
-RUNNERS = {"ocr": run_tesseract, "det_ocr": run_det_ocr, "vlm": run_vlm, "vlm_tiled": run_vlm_tiled}
-VLM_CALLS = {"ocr": 0, "det_ocr": 0, "vlm": 1, "vlm_tiled": 4, "textlayer": 0}
+# --------------------------------------------------------------------------- 水平補正（追加実験）
+
+def estimate_skew(im: Image.Image, lo=-3.0, hi=3.0) -> float:
+    """射影プロファイル法でページの傾きを推定する。図面は通り芯・寸法線などの長い水平線が多いので、
+    回転させたときに行ごとの黒画素数の分布が最も尖る角度を探す。返り値は im.rotate() に渡す角度（度）。"""
+    small = im.convert("L").copy()
+    small.thumbnail((1400, 1400))
+    a = (np.asarray(small) < 140).astype(np.uint8) * 255
+    b = Image.fromarray(a)
+
+    def sharpness(t):
+        prof = np.asarray(b.rotate(t, resample=Image.BILINEAR, fillcolor=0), dtype=np.float32).sum(1)
+        return float(np.sum(np.diff(prof) ** 2))
+    coarse = np.arange(lo, hi + 1e-9, 0.1)
+    best = max(coarse, key=sharpness)
+    fine = np.arange(best - 0.1, best + 0.1 + 1e-9, 0.01)
+    return float(max(fine, key=sharpness))
+
+
+def deskew(im: Image.Image) -> tuple[Image.Image, float]:
+    t = estimate_skew(im)
+    if abs(t) < 0.05:
+        return im, t
+    return im.convert("L").rotate(t, resample=Image.BICUBIC, fillcolor=255), t
+
+
+def run_ocr_deskew(im: Image.Image) -> list[Item]:
+    return run_tesseract(deskew(im)[0])
+
+
+def run_det_ocr_deskew(im: Image.Image) -> list[Item]:
+    return run_det_ocr(deskew(im)[0])
+
+
+def run_det_ocr_orient(im: Image.Image) -> list[Item]:
+    """物体検出+OCR に向き補正を足したもの。検出・切り出しは同じで、向き分類器の代わりに
+    0°/180°（ほぼ正方形か縦長なら 90°/270° も）で認識し、認識信頼度が最も高い向きを採る。"""
+    from rapidocr.utils.process_img import get_rotate_crop_image
+    from rapidocr.ch_ppocr_rec import TextRecInput
+    run_det_ocr(Image.new("L", (64, 64), 255))
+    eng = _rapid
+    arr = np.asarray(im.convert("RGB"))[:, :, ::-1].copy()
+    img, op = eng.preprocess_img(arr)
+    det = eng._load_det_model()
+    res = det(img)
+    if res.boxes is None:
+        return []
+    crops = [get_rotate_crop_image(img, b.copy()) for b in res.boxes]
+    cand, owner = [], []
+    for i, c in enumerate(crops):
+        vs = [c, np.rot90(c, 2)]
+        if c.shape[0] / c.shape[1] >= 1.0:
+            vs += [np.rot90(c, 1), np.rot90(c, 3)]
+        cand += [np.ascontiguousarray(v) for v in vs]
+        owner += [i] * len(vs)
+    r = eng._load_rec_model()(TextRecInput(img=cand, return_word_box=False))
+    best = {}
+    for i, t, sc in zip(owner, r.txts, r.scores):
+        if i not in best or sc > best[i][1]:
+            best[i] = (t, sc)
+    ratio_w, ratio_h = op["preprocess"]["ratio_w"], op["preprocess"]["ratio_h"]
+    items = []
+    for i, b in enumerate(res.boxes):
+        t, sc = best[i]
+        if sc < 0.5 or not t:
+            continue
+        xs, ys = b[:, 0] * ratio_w, b[:, 1] * ratio_h
+        items.append(Item(t, (xs.min(), ys.min(), xs.max(), ys.max())))
+    return items
+
+
+ORIENT_LABELS = {0: "そのまま", 2: "180°回転", 1: "左に90°", 3: "右に90°"}
+
+
+def orient_candidates(crop: np.ndarray) -> list[dict]:
+    """向き補正で試す候補（run_det_ocr_orient と同じ規則）と、それぞれの認識結果。
+    k は np.rot90 の回数（反時計回りに 90°×k）。"""
+    from rapidocr.ch_ppocr_rec import TextRecInput
+    run_det_ocr(Image.new("L", (64, 64), 255))
+    ks = [0, 2] + ([1, 3] if crop.shape[0] / crop.shape[1] >= 1.0 else [])
+    imgs = [np.ascontiguousarray(np.rot90(crop, k)) for k in ks]
+    r = _rapid._load_rec_model()(TextRecInput(img=imgs, return_word_box=False))
+    out = [{"k": k, "label": ORIENT_LABELS[k], "img": im, "text": t, "score": float(sc)}
+           for k, im, t, sc in zip(ks, imgs, r.txts, r.scores)]
+    best = max(out, key=lambda d: d["score"])
+    for d in out:
+        d["chosen"] = d is best
+    return out
+
+
+def run_det_ocr_deskew_orient(im: Image.Image) -> list[Item]:
+    return run_det_ocr_orient(deskew(im)[0])
+
+
+RUNNERS = {"ocr": run_tesseract, "det_ocr": run_det_ocr, "vlm": run_vlm, "vlm_tiled": run_vlm_tiled,
+           "ocr_deskew": run_ocr_deskew, "det_ocr_deskew": run_det_ocr_deskew,
+           "det_ocr_orient": run_det_ocr_orient, "det_ocr_deskew_orient": run_det_ocr_deskew_orient}
+VLM_CALLS = {"ocr": 0, "det_ocr": 0, "vlm": 1, "vlm_tiled": 4, "textlayer": 0,
+             "ocr_deskew": 0, "det_ocr_deskew": 0, "det_ocr_orient": 0, "det_ocr_deskew_orient": 0}
 
 
 _CJK = r"\u3040-\u30ff\u4e00-\u9fff"
