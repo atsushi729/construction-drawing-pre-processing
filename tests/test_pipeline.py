@@ -214,6 +214,127 @@ def test_plan_members_from_marks():
                    "FCG2": ("beam", "1FL", "X1a~X2a", "Y1a", "Y2a")}
 
 
+def _cad_style_elev_sheet(path):
+    """実図面 C-14 にならった軸組図シート。1枚に2つの軸組図、階は文字の下端に沿う実線、
+    通り芯は図の下の角丸の符号から伸びる一点鎖線。符号は1階の柱と一部の梁だけに書く。
+    実際の縮尺は 1/400、表題欄は 1/200。"""
+    import pymupdf
+    from drawmatch.extract import MM
+    s = MM / 400
+    doc = pymupdf.open()
+    page = doc.new_page(width=1191, height=842)
+    xs = {"X1a": 0, "X2a": 8400, "X3a": 10200, "X4a": 14200}
+    zs = {"1FL": 0, "2FL": 5200, "3FL": 8100}
+
+    def chain(p0, p1):
+        (x0, y0), (x1, y1) = p0, p1
+        n = int(abs(y1 - y0) // 13) + 1
+        for k in range(n):
+            a, b = k / n, (k + 10 / 13) / n
+            page.draw_line((x0, y0 + (y1 - y0) * a), (x1, y0 + (y1 - y0) * b), width=0.24)
+
+    for k, frame in enumerate(("Y1a", "Y2a")):
+        ox, oy = 150 + 480 * k, 500
+        top = oy - 8100 * s - 15
+        for lab, x in xs.items():
+            px = ox + x * s
+            chain((px, top), (px, oy + 30))
+            page.draw_rect(pymupdf.Rect(px - 5.5, oy + 48, px + 5.5, oy + 62), width=0.36, radius=0.5)
+            page.insert_text((px - 4, oy + 57), lab, fontsize=5)
+        for lab, z in zs.items():   # 階の線は文字の右の寸法線のあたりで途切れる
+            py = oy - z * s
+            page.draw_line((ox - 45, py), (ox - 30, py), width=0.24)
+            page.draw_line((ox - 12, py), (ox + 14200 * s + 10, py), width=0.24)
+            page.insert_text((ox - 40, py), lab, fontsize=5)
+        page.draw_line((ox - 50, oy + 500 * s), (ox + 14200 * s + 10, oy + 500 * s), width=0.24)   # GL の線
+        page.insert_text((ox - 50, oy + 500 * s), "GL", fontsize=5)
+        for a, b, t in (("1FL", "2FL", "5200"), ("2FL", "3FL", "2900")):
+            page.insert_text((ox - 20, oy - (zs[a] + zs[b]) / 2 * s + 6), t, fontsize=5, rotate=90)
+        for a, b, t in (("X1a", "X2a", "8400"), ("X2a", "X3a", "1800"), ("X3a", "X4a", "4000")):
+            page.insert_text((ox + (xs[a] + xs[b]) / 2 * s - 6, oy + 40), t, fontsize=5)
+
+        def put(text, X, Z):
+            page.insert_text((ox + X * s - 4, oy - Z * s), text, fontsize=5)
+        put("C1", -700, 2600); put("C2", 8400 - 700, 2600); put("C3", 14200 - 700, 2600)
+        put("G2", 4000, 5450)            # 2FL の X1a-X2a
+        put("G3", 12000, 5450)           # 2FL の X2a-X4a(X3a には柱がない)
+        put("FG1", 4000, -450)           # 1FL の基礎梁(線の下に書く)
+        # 開口の寸法(縦書き)。通り芯の間・階の間に多く並び、寸法の候補に紛れ込む
+        for X in (1500, 3000, 5000, 6500, 9000):
+            for Z, t in ((1200, "1210"), (5900, "1200"), (6600, "1210")):
+                page.insert_text((ox + X * s, oy - Z * s), t, fontsize=4, rotate=90)
+        page.insert_text((ox, oy + 80), f"{frame}通り軸組図", fontname="japan", fontsize=7)
+    for y in (699, 769, 777):
+        page.draw_line((1088, y), (1158, y), width=0.2)
+    page.insert_text((1089, 706), "図面名称", fontname="japan", fontsize=4.4)
+    page.insert_text((1095, 733), "軸組図(1)", fontname="japan", fontsize=6)
+    page.insert_text((1090, 775), "縮尺", fontname="japan", fontsize=4.4)
+    page.insert_text((1143, 775), "1/200", fontsize=5)
+    page.insert_text((1105, 798), "C-014", fontsize=14)
+    doc.save(path)
+
+
+def test_cad_style_elevation_views_stacked():
+    """軸組図を上下に並べ、通り芯の丸のすぐ下から次の図の通り芯が始まるシート(実図面 C-15)。
+    丸には上下どちらの線も近いが、自分の図の線(丸の上)を選ぶこと。図名は図の左に離して置く。"""
+    import pymupdf
+    from drawmatch.extract import MM
+    from drawmatch.register import split_views, view_title
+    from drawmatch.extract import load_page
+    s = MM / 400
+    path = f"{tempfile.mkdtemp()}/s.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=1191, height=842)
+    ys = {"Y1a": 0, "Y2a": 6000, "Y3a": 12000}
+    for k, frame in enumerate(("X2a", "X1a")):
+        ox, oy = 300, 200 + 190 * k
+        for lab, y in ys.items():
+            px = ox + y * s
+            for a in range(0, 150, 13):   # 一点鎖線。丸の上 20pt で終わる
+                page.draw_line((px, oy - 140 + a), (px, min(oy - 140 + a + 10, oy + 10)), width=0.24)
+            page.draw_rect(pymupdf.Rect(px - 5.5, oy + 23, px + 5.5, oy + 37), width=0.36, radius=0.5)
+            page.insert_text((px - 4, oy + 32), lab, fontsize=5)
+        for lab, z in (("1FL", 0), ("2FL", 5200), ("3FL", 8100)):
+            py = oy - z * s
+            page.draw_line((ox - 45, py), (ox + 12000 * s + 10, py), width=0.24)
+            page.insert_text((ox - 40, py), lab, fontsize=5)
+        page.insert_text((ox - 190, oy), f"{frame}通り軸組図", fontname="japan", fontsize=7)
+    doc.save(path)
+    views = split_views(load_page(pymupdf.open(path)[0], 0))
+    assert [view_title(v) for v in views] == ["X2a通り軸組図", "X1a通り軸組図"]
+
+
+def test_cad_style_elevation_views():
+    path = f"{tempfile.mkdtemp()}/e.pdf"
+    _cad_style_elev_sheet(path)
+    res = analyze(path, f"{tempfile.mkdtemp()}/g.db")
+    assert [(s["sheet_no"], s["kind"], s.get("frame")) for s in res["sheets"]] == \
+        [("C-14-1", "elev", "Y1a"), ("C-14-2", "elev", "Y2a")]
+    z = res["registration"]["C-14-1"]["z"]
+    assert z["coords"] == {"1FL": 0, "2FL": 5200, "3FL": 8100} and abs(z["scale_den"] - 400) < 4
+    got = {(a["sheet"], a["label"]): tuple(a["key"]) for a in res["appearances"]}
+    assert got[("C-14-1", "C1")] == ("column", "1F", "X1a", "Y1a")
+    assert got[("C-14-1", "C3")] == ("column", "1F", "X4a", "Y1a")
+    assert got[("C-14-2", "C2")] == ("column", "1F", "X2a", "Y2a")
+    assert got[("C-14-1", "G2")] == ("beam", "2FL", "Y1a", "X1a", "X2a")
+    assert got[("C-14-1", "G3")] == ("beam", "2FL", "Y1a", "X2a", "X4a")
+    assert got[("C-14-1", "FG1")] == ("beam", "1FL", "Y1a", "X1a", "X2a")
+    assert not [c for c in res["conflicts"] if c["type"] == "grid_coord_mismatch"]
+
+
+def test_align_grid_axes():
+    """シートごとに原点の違う通り芯座標を、共通する通り芯でそろえる。
+    (A・B棟の伏図は X1a=0、浴室棟の伏図と軸組図は X1c=0)"""
+    from drawmatch.pipeline import align_grid_axes
+    ab = {"X1a": 0, "X2a": 8400, "X3a": 10200, "X4a": 14200}
+    bath = {"X1c": 0, "X2c": 6000, "X3c": 10500, "X1a": 17300}
+    elev = {"X1c": 0, "X2c": 6000, "X3c": 10500, "X1a": 17300, "X2a": 25700, "X4a": 31500}
+    assert align_grid_axes([ab, bath]) == [0, -17300]          # 伏図どうしで台帳を作る
+    ledger = {"X1a": 0, "X2a": 8400, "X3a": 10200, "X4a": 14200, "X1c": -17300, "X2c": -11300, "X3c": -6800}
+    assert align_grid_axes([elev], ref=ledger) == [-17300]      # 軸組図は台帳に合わせる
+    assert align_grid_axes([{"X1": 0, "X2": 6000}, {"X1": 0, "X2": 6010}]) == [0, 0]   # 先頭がそろっていれば動かさない
+
+
 def test_search_forms():
     res, _, db = _run("clean", 1)
     col = next(i for i in res["instances"].values() if i["kind"] == "column")

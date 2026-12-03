@@ -318,6 +318,60 @@ def detect_plan_members(pd: PageData, reg, level: str, column_story: str | None)
     return members
 
 
+def detect_elev_by_marks(pd: PageData, reg, frame: str, frame_axis: str, col_tol=1800, beam_tol=1200):
+    """軸組図の柱・梁を符号の文字から決める。柱の符号は柱の脇の階の途中、梁の符号は梁が載る階の線の
+    すぐ上(基礎梁は下)にある前提。梁のスパンは、この図で柱がある通り芯で区切る。"""
+    mu, mz = reg["u"], reg["z"]
+    if not mu or not mz:
+        return []
+    env = _envelope(mu, mz, margin_mm=2000)
+    lvls = sorted(mz.coords.items(), key=lambda t: t[1])   # [(階, z)]
+    sr = _series(frame)
+    marks = [sp for sp in pd.spans if mark_kind(sp.text) in ("column", "beam") and not sp.vertical
+             and _inside(sp.bbox, env)]
+    out, col_grids = [], set()
+    for sp in sorted(marks, key=lambda sp: mark_kind(sp.text) != "column"):   # 柱を先に決める
+        U, Z = mu.to_mm(sp.cx), mz.to_mm(sp.cy)
+        if mark_kind(sp.text) == "column":
+            g = _nearest(mu, U, col_tol, sr)
+            below = [(n, z) for n, z in lvls if z <= Z]
+            story = below[-1][0][:-1] if below and len(below) < len(lvls) else None   # "2FL" -> "2F"
+            if g:
+                col_grids.add(g)
+            key = ("column", story) + ((g, frame) if frame_axis == "X" else (frame, g)) if g and story else None
+            uc = mu.coords[g] if g else U
+            pu = mu.to_pt(uc)
+            bbox = [min(pu, sp.x0), sp.y0, max(pu, sp.x1), sp.y1]
+            m = Member("column", bbox, {"U": round(uc), "Z": round(Z)}, {}, key, story)
+        else:
+            lv = min(lvls, key=lambda t: abs(t[1] - Z))
+            if abs(lv[1] - Z) > beam_tol:
+                continue
+            span = _between(mu, U, col_grids) or _bay(mu, U, sr)
+            if span is None:
+                continue
+            key = ("beam", lv[0], frame, *span)
+            p0, p1, pz = mu.to_pt(mu.coords[span[0]]), mu.to_pt(mu.coords[span[1]]), mz.to_pt(lv[1])
+            bbox = [min(p0, p1), min(pz, sp.y0), max(p0, p1), max(pz, sp.y1)]
+            m = Member("beam", bbox, {"U": round((mu.coords[span[0]] + mu.coords[span[1]]) / 2), "Z": round(lv[1])},
+                       {}, key, lv[0], orient="h")
+        m.label, m.label_bbox = mark_name(sp.text), sp.bbox
+        m.assoc_cost_mm = round(_pt_rect_dist(sp.cx, sp.cy, m.bbox) / MM, 2)
+        out.append(m)
+    return out
+
+
+def detect_elev_members(pd: PageData, reg, frame: str, frame_axis: str, levels_order: list) -> list[Member]:
+    """軸組図の部材。図形で柱が見つからない図面では、符号の文字から決める(detect_plan_members と同じ基準)。"""
+    members = detect_elev(pd, reg, frame, frame_axis, levels_order)
+    n_marks = sum(mark_kind(sp.text) == "column" and not sp.vertical for sp in pd.spans)
+    n_cols = sum(m.kind == "column" for m in members)
+    beams_only = n_marks == 0 and n_cols == 0 and any(mark_kind(sp.text) == "beam" for sp in pd.spans)
+    if (n_marks and n_cols < 0.5 * n_marks) or beams_only:
+        return detect_elev_by_marks(pd, reg, frame, frame_axis)
+    return members
+
+
 def detect_elev(pd: PageData, reg, frame: str, frame_axis: str, levels_order: list, grid_tol=400):
     """frame_axis: 横方向に並ぶ通りの系統('X' or 'Y')。"""
     mu, mz = reg["u"], reg["z"]

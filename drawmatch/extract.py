@@ -272,7 +272,7 @@ def classify(tb: dict) -> dict:
     # 「2階伏図」「2階床梁伏図」「1階柱壁2階床梁伏図」(=1階の柱・壁と2階の床・梁)。階は床の階
     if m := re.search(r"(\d+|R)階(?:床梁|床|梁)?伏図", title):
         info.update(kind="plan", level=f"{m.group(1)}FL")
-    elif m := re.match(r"^([A-Z]+\d+)通り軸組図", title):
+    elif m := re.match(r"^([A-Z]+\d+[a-z]?)通り軸組図", title):
         info.update(kind="elev", frame=m.group(1))
     elif "柱リスト" in title:
         info["kind"] = "col_list"

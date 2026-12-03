@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from collections import Counter
 from dataclasses import dataclass, field
 
 from .extract import MM, PageData, Span
@@ -57,6 +58,7 @@ class AxisMap:
     lines: list = field(default_factory=list)   # 入力(label, 紙面位置)。再推定に使う
     axis: str = "x"
     by_position: bool = False                   # 通り芯を紙面の並び順に並べたか
+    ratios: list = field(default_factory=list)  # 寸法の候補から求めた縮尺(pt/mm)の候補。軸どうしの照合に使う
 
     def to_mm(self, p):
         return (p - self.a) / (self.sign * self.s)
@@ -101,10 +103,11 @@ def _line_runs(segs, orient, gap=10 * MM, tol=0.1):
     return [tuple(r) for r in runs]
 
 
-def _solid_grid_line(c, runs_v, runs_h, reach=10 * MM, min_len=20 * MM):
-    """丸の中心を通り、丸のすぐ外から図面側へ伸びる長い実線を探す(通り芯を実線で描く図面向け)。
-    端点が寸法線などで丸から少し離れていてもよい。"""
-    best = None
+def _solid_grid_candidates(c, runs_v, runs_h, reach=10 * MM, min_len=20 * MM):
+    """丸の中心を通り、丸のすぐ外から伸びる長い実線の候補(通り芯を実線で描く図面向け)を近い順に返す。
+    端点が寸法線などで丸から少し離れていてもよい。各候補は (距離, 向き, 位置, (lo, hi), 側)。
+    側は線が丸より座標の大きい側(下・右)にあれば +1、小さい側なら -1。"""
+    out = []
     for orient, runs in (("v", runs_v), ("h", runs_h)):
         for pos, lo, hi in runs:
             along = c.cy if orient == "v" else c.cx
@@ -114,9 +117,8 @@ def _solid_grid_line(c, runs_v, runs_h, reach=10 * MM, min_len=20 * MM):
             d = min(abs(lo - along), abs(hi - along))
             if (lo < along < hi) or d > c.r + reach:
                 continue   # 丸を突き抜ける線や、遠く離れた線は除く
-            if best is None or d < best[0]:
-                best = (d, orient, pos, (lo, hi))
-    return best
+            out.append((d, orient, pos, (lo, hi), 1 if lo >= along else -1))
+    return sorted(out, key=lambda t: t[0])
 
 
 def find_grid_lines(pd: PageData) -> tuple[list, list]:
@@ -124,6 +126,7 @@ def find_grid_lines(pd: PageData) -> tuple[list, list]:
     grids, callouts = [], []
     dashed = [s for s in pd.segs if s.dashed and s.orient in "hv"]
     runs_v = runs_h = None
+    pending = []   # 実線の候補から選ぶ丸: (丸, 符号, 候補)
     for c in pd.circles:
         if not (1.5 * MM <= c.r <= 9 * MM):
             continue
@@ -148,8 +151,19 @@ def find_grid_lines(pd: PageData) -> tuple[list, list]:
         if runs_v is None:
             solid = [s for s in pd.segs if not s.dashed]
             runs_v, runs_h = _line_runs(solid, "v"), _line_runs(solid, "h")
-        if found := _solid_grid_line(c, runs_v, runs_h):
-            grids.append(GridLine(inside[0].text, found[1], found[2], (c.cx, c.cy), found[3]))
+        if cands := _solid_grid_candidates(c, runs_v, runs_h):
+            pending.append((c, inside[0].text, cands))
+    # 丸の両側に候補の線がある場合(図を上下に並べ、丸のすぐ先から次の図の通り芯が始まる軸組図など)は、
+    # 片側にしか候補がない丸で多かった向き(線が丸のどちら側に伸びるか)の線を選ぶ
+    side_votes = Counter((cs[0][1], cs[0][4]) for _, _, cs in pending if len({(t[1], t[4]) for t in cs}) == 1)
+    for c, label, cands in pending:
+        pick = cands[0]
+        if len({(t[1], t[4]) for t in cands}) > 1:
+            o = pick[1]
+            major = max((1, -1), key=lambda sd: side_votes[(o, sd)])
+            if side_votes[(o, major)] > side_votes[(o, -major)]:
+                pick = next((t for t in cands if t[1] == o and t[4] == major), pick)
+        grids.append(GridLine(label, pick[1], pick[2], (c.cx, c.cy), pick[3]))
     return grids, callouts
 
 
@@ -158,8 +172,8 @@ def _dims_between(spans: list[Span], axis: str, p0: float, p1: float, cross_ref:
     margin = 0.05 * (hi - lo)
     out = []
     for sp in spans:
-        if not DIM_RE.match(sp.text):
-            continue
+        if not DIM_RE.match(sp.text) or (axis == "x" and sp.vertical):
+            continue   # 横方向の寸法は横書き。縦書きの数字(開口の寸法など)は除く
         c = sp.cx if axis == "x" else sp.cy
         if lo + margin < c < hi - margin:
             out.append(sp)
@@ -180,9 +194,19 @@ def _series(label: str) -> str:
     return m.group(1)
 
 
+def _majority_scale(ratios):
+    """縮尺の候補の多数決。同数なら標準的な縮尺(1/100, 1/150...)に近い方を優先。"""
+    if not ratios:
+        return None
+    best = max(ratios, key=lambda r: sum(abs(q / r - 1) < 0.02 for q in ratios) - (0 if _std_err(r) < 0.01 else 0.5))
+    return statistics.median([q for q in ratios if abs(q / best - 1) < 0.02])
+
+
 def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
-             prior_s: float | None, order_key=natural_key, tol=0.015, by_position=False) -> AxisMap | None:
-    """lines: [(label, 紙面位置)]。axis: 寸法文字の位置を見る方向('x' or 'y')。"""
+             prior_s: float | None, order_key=natural_key, tol=0.015, by_position=False,
+             trust_prior=False) -> AxisMap | None:
+    """lines: [(label, 紙面位置)]。axis: 寸法文字の位置を見る方向('x' or 'y')。
+    trust_prior: 事前値の縮尺を、寸法の多数決で置き換えない(他の軸と合意した縮尺を渡すとき)。"""
     if len(lines) < 2:
         return None
     if by_position:
@@ -216,7 +240,14 @@ def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
             v = int(sp.text)
             cands.append((gap / v, v, sp))
         pair_cands.append((gap, cands))
-    ratios = [r for _, cs in pair_cands for r, _, _ in cs]
+    # 縮尺の候補。同じ区間にある同じ縮尺の文字(窓ごとの開口寸法など)は1票にまとめる
+    ratios = []
+    for _, cs in pair_cands:
+        uniq = []
+        for r, _, _ in cs:
+            if not any(abs(r / q - 1) < 0.02 for q in uniq):
+                uniq.append(r)
+        ratios += uniq
     issues = []
     # 縮尺の推定: 表題欄の縮尺があればそれを事前値に、なければ候補比の多数決
     if ratios:
@@ -228,7 +259,7 @@ def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
             # ただし、事前値に合う寸法より多くの寸法が別の縮尺で一致するなら、そちらを採る
             # (A1の原図をA3に縮小して出力したPDFでは、表題欄の縮尺が実際の約2倍の細かさになる)
             support = [r for r in ratios if abs(r / prior_s - 1) < 0.03]
-            if len(majority) >= 2 and len(majority) > len(support):
+            if not trust_prior and len(majority) >= 2 and len(majority) > len(support):
                 s_est = statistics.median(majority)
                 issues.append({"type": "scale_differs_from_title", "title_den": round(MM / prior_s, 1),
                                "dims_den": round(MM / s_est, 1)})
@@ -280,7 +311,7 @@ def fit_axis(lines: list[tuple[str, float]], spans: list[Span], axis: str,
     resid = max(abs(p - (a + sign * s * coords[l])) / s for l, p in lines)
     dim_issues = [i for i in issues if i["type"].startswith("dim_")]
     method = "dims" if consistent and not dim_issues else ("dims+geometry" if consistent else "title_scale")
-    return AxisMap(labels, coords, a, s, sign, method, resid, issues, lines, axis, by_position)
+    return AxisMap(labels, coords, a, s, sign, method, resid, issues, lines, axis, by_position, ratios)
 
 
 def refit_with_global(m: AxisMap, spans, global_coords: dict, order_key=natural_key, tol=0.01):
@@ -324,8 +355,12 @@ def register_plan(pd: PageData, prior_s):
     return {"x": mx, "y": my, "grids": grids, "callouts": callouts}
 
 
-def find_levels(pd: PageData):
+def find_level_lines(pd: PageData, min_len=30 * MM):
+    """階の文字(2FL など)と、その階を示す水平線。(階, 紙面のy, 線の左端, 右端) を返す。
+    破線が文字のすぐ下にあればそれを使う。なければ、文字の下端に沿って伸びる長い実線を使う
+    (CAD図面では階の線を実線で描き、文字を線の上に載せることが多い)。"""
     hs = [s for s in pd.segs if s.dashed and s.orient == "h"]
+    runs = None
     out = []
     for sp in pd.spans:
         if not LEVEL_RE.match(sp.text):
@@ -333,21 +368,43 @@ def find_levels(pd: PageData):
         cands = [s for s in hs if s.x0 - 3 * MM <= sp.cx <= s.x1 + 3 * MM and -1.0 * MM <= s.y0 - sp.y1 <= 3 * MM]
         if cands:
             s = min(cands, key=lambda s: abs(s.y0 - sp.y1))
-            out.append((sp.text, s.y0))
+            out.append((sp.text, s.y0, s.x0, s.x1))
+            continue
+        if runs is None:   # 階の線も一点鎖線の切れ端で描かれる。隣の図の線とつながらないよう、隙間は小さく見る
+            runs = _line_runs([s for s in pd.segs if not s.dashed], "h", gap=4 * MM)
+        # 線は文字の右で寸法線などに切られることがあるので、文字の右 15mm 以内で始まる線まで見る
+        cands = [r for r in runs if -1.0 * MM <= r[0] - sp.y1 <= 3 * MM and r[2] - r[1] >= min_len
+                 and r[1] <= sp.x1 + 15 * MM and r[2] >= sp.x0]
+        if cands:
+            pos, lo, hi = min(cands, key=lambda r: abs(r[0] - sp.y1))
+            out.append((sp.text, pos, lo, hi))
     return out
+
+
+def find_levels(pd: PageData):
+    return [(n, p) for n, p, _, _ in find_level_lines(pd)]
 
 
 def register_elev(pd: PageData, prior_s):
     grids, callouts = find_grid_lines(pd)
-    v = [(g.label, g.pos) for g in grids if g.orient == "v"]
-    mu = fit_axis(v, pd.spans, "x", prior_s)
+    v = _grid_positions(grids, "v")
+    mu = fit_axis(v, pd.spans, "x", prior_s, by_position=True)
     levels = find_levels(pd)
     mz = fit_axis(levels, pd.spans, "y", prior_s, order_key=level_key)
     if mu is None and mz is not None:
-        mu = fit_axis(v, pd.spans, "x", mz.s)
+        mu = fit_axis(v, pd.spans, "x", mz.s, by_position=True)
     if mz is None and mu is not None:
         mz = fit_axis(levels, pd.spans, "y", mu.s, order_key=level_key)
     issues = []
+    if mu and mz and abs(mu.s / mz.s - 1) > 0.02:
+        # 1つの図の中では横と高さの縮尺は同じ。食い違えば、両方向の寸法の候補をまとめた多数決で決め直す
+        # (軸組図には開口の寸法などの数字が多く、片方の軸だけでは誤った縮尺が多数になることがある)
+        s_joint = _majority_scale(mu.ratios + mz.ratios)
+        if s_joint:
+            mu2 = fit_axis(v, pd.spans, "x", s_joint, by_position=True, trust_prior=True)
+            mz2 = fit_axis(levels, pd.spans, "y", s_joint, order_key=level_key, trust_prior=True)
+            if mu2 and mz2:
+                mu, mz = mu2, mz2
     if mu and mz and abs(mu.s / mz.s - 1) > 0.02:
         issues.append({"type": "scale_inconsistent", "u": mu.s, "z": mz.s})
     return {"u": mu, "z": mz, "grids": grids, "callouts": callouts, "issues": issues}
@@ -358,9 +415,10 @@ def register_elev(pd: PageData, prior_s):
 VIEW_TITLE_RE = re.compile(r"(伏図|軸組図)")
 
 
-def split_views(pd: PageData, min_grids=2, tol=2 * MM, reach=20 * MM) -> list[PageData]:
-    """1ページに複数の図(伏図を左右に並べたものなど)があれば、図ごとの PageData に分ける。
-    交わる縦横の通り芯をつないだかたまりを1つの図とみなし、各要素をいちばん近い図に割り当てる。
+def split_views(pd: PageData, min_grids=2, tol=2 * MM, reach=20 * MM, title_reach=60 * MM) -> list[PageData]:
+    """1ページに複数の図(伏図を左右に並べたもの、軸組図を縦横に並べたものなど)があれば、図ごとの
+    PageData に分ける。交わる縦横の通り芯(軸組図では縦の通り芯と階の線)をつないだかたまりを
+    1つの図とみなし、各要素をいちばん近い図に割り当てる。
     図が1つしかなければ [pd] を返す。"""
     grids, _ = find_grid_lines(pd)
     lines = []   # (orient, pos, lo, hi)
@@ -369,6 +427,8 @@ def split_views(pd: PageData, min_grids=2, tol=2 * MM, reach=20 * MM) -> list[Pa
             continue
         along = g.bubble[1] if g.orient == "v" else g.bubble[0]
         lines.append((g.orient, g.pos, min(g.extent[0], along), max(g.extent[1], along)))
+    # 軸組図では、縦の通り芯と交わる横線は階の線
+    lines += [("h", pos, lo, hi) for _, pos, lo, hi in find_level_lines(pd)]
     parent = list(range(len(lines)))
 
     def find(i):
@@ -395,15 +455,17 @@ def split_views(pd: PageData, min_grids=2, tol=2 * MM, reach=20 * MM) -> list[Pa
         return [pd]
     views.sort(key=lambda b: (b[0], b[1]))
 
-    def nearest(x0, y0, x1, y1):
+    def nearest(x0, y0, x1, y1, limit=reach):
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         ds = [max(b[0] - cx, 0, cx - b[2]) + max(b[1] - cy, 0, cy - b[3]) for b in views]
         k = min(range(len(views)), key=ds.__getitem__)
-        return k if ds[k] <= reach else None
+        return k if ds[k] <= limit else None
 
     out = [PageData(pd.index, pd.width, pd.height) for _ in views]
     for sp in pd.spans:
-        if (k := nearest(*sp.bbox)) is not None:
+        # 図名は図の脇に離して書かれることがある(軸組図の左など)ので、遠くまで探す
+        limit = title_reach if VIEW_TITLE_RE.search(sp.text) else reach
+        if (k := nearest(*sp.bbox, limit=limit)) is not None:
             out[k].spans.append(sp)
     for s in pd.segs:
         if (k := nearest(min(s.x0, s.x1), min(s.y0, s.y1), max(s.x0, s.x1), max(s.y0, s.y1))) is not None:
