@@ -349,6 +349,12 @@ def test_search_forms():
     assert r["type"] == "sheet" and r["result"]["shares_members_with"]
 
 
+def _axis(coords, a, sign, ax, den=400):
+    from drawmatch.extract import MM
+    from drawmatch.register import AxisMap
+    return AxisMap(list(coords), coords, a, MM / den, sign, "dims", 0, axis=ax)
+
+
 def test_cad_style_schedule():
     """実図面 C-19 にならったリスト。「符号」の行に符号(複数をまとめた欄を含む)、行見出しは「4」と「階」を
     縦に並べたもの、寸法はセルの断面図の数字(横書き=B、縦書き=D)。斜線だけのセルは部材なし。
@@ -406,3 +412,31 @@ def test_offset_level_is_roof():
         pd.spans.append(Span(text, x, y - 5, x + 6 * len(text) / 2, y))
         pd.segs.append(Seg(x, y + 0.5, x + 120 * MM, y + 0.5, 0.1, False))
     assert sorted(find_levels(pd)) == [("1FL", 200.5), ("RFL", 180.5)]
+
+
+def test_small_beam_from_lines_and_split_spans():
+    """小梁は符号の脇の二重線(間隔がリストの梁幅に合うもの)から位置を決め、通り芯から外れていれば
+    挟む通り芯の組と位置でキーを作る(実図面 C-12-1 の B50A: 線は X=7919/8273、X2a=8400)。
+    1つのスパンに別々の符号が2つあれば、途中で切れた2本の梁として 1/2, 2/2 を付ける。"""
+    from drawmatch.detect import detect_plan_by_marks
+    from drawmatch.extract import PageData, Seg, Span
+    mx = _axis({"X1a": 0, "X1b": 3000, "X2a": 8400, "X2b": 11400}, 100, 1, "x")
+    my = _axis({"Y1a": 0, "Y2a": 6000, "Y1b": 9000, "Y2b": 15000}, 700, -1, "y")
+    pd = PageData(0, 1191, 842)
+
+    def put(text, X, Y, vertical=False):
+        x, y = mx.to_pt(X), my.to_pt(Y)
+        w, h = (2, 6) if vertical else (6, 2)
+        pd.spans.append(Span(text, x - w, y - h, x + w, y + h, vertical=vertical))
+    for X in (7919, 8273):   # B50A の二重線
+        pd.segs.append(Seg(mx.to_pt(X), my.to_pt(6000), mx.to_pt(X), my.to_pt(0), 0.1, False))
+    for X in (8460, 8640):   # X2a 上の壁(厚さ 180mm)の二重線。梁幅に合わないので使わない
+        pd.segs.append(Seg(mx.to_pt(X), my.to_pt(6000), mx.to_pt(X), my.to_pt(0), 0.1, False))
+    put("B50A", 8150, 3000, vertical=True)
+    put("G22", 6000, 9450)   # 柱のない Y1b 上の X1b-X2b に2本の梁
+    put("G23", 10000, 9450)
+    ms = detect_plan_by_marks(pd, {"x": mx, "y": my}, "2FL", "1F", {("B50A", None): 350})
+    got = {m.label: m.key for m in ms}
+    assert got["B50A"] == ("beam", "2FL", "X1a~X2a@8100", "Y1a", "Y2a")
+    assert got["G22"] == ("beam", "2FL", "Y1b", "X1b", "X2b", "1/2")
+    assert got["G23"] == ("beam", "2FL", "Y1b", "X1b", "X2b", "2/2")

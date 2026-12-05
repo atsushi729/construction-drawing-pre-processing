@@ -139,7 +139,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
         if info["kind"] == "plan" and r:
             li = levels_order.index(info["level"])
             story = levels_order[li - 1][:-1] if plan_column_story == "below" and li > 0 else info["level"][:-1]
-            members = detect_plan_members(pd, r, info["level"], info.get("col_story") or story)
+            members = detect_plan_members(pd, r, info["level"], info.get("col_story") or story, beam_width)
         elif info["kind"] == "elev" and r:
             fam_axis = "X" if family.get(info["frame"], "H" if info["frame"].startswith("Y") else "V") == "H" else "Y"
             members = detect_elev_members(pd, r, info["frame"], fam_axis, levels_order)
