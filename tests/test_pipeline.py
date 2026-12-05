@@ -394,3 +394,15 @@ def test_cad_style_schedule():
                    ("G1", "4FL"): (400, 850), ("G2", "4FL"): (350, 600), ("G16", "4FL"): (350, 600),
                    ("G12", "4FL"): (400, 700), ("G12A", "4FL"): (400, 700),
                    ("FG1", None): (400, 1000), ("FB2", None): (300, 1650)}
+
+
+def test_offset_level_is_roof():
+    """平屋の軸組図(実図面 C-42)は、最上階を「1FL+3050」のように基準階からの差で書く。
+    基準階の文字と同じ列にあるものだけを屋根(RFL)とし、離れた位置の差つきのレベルは使わない。"""
+    from drawmatch.extract import MM, PageData, Seg, Span
+    from drawmatch.register import find_levels
+    pd = PageData(0, 1191, 842)
+    for text, x, y in (("1FL", 50, 200), ("1FL+3050", 50, 180), ("1FL+3150", 400, 178)):
+        pd.spans.append(Span(text, x, y - 5, x + 6 * len(text) / 2, y))
+        pd.segs.append(Seg(x, y + 0.5, x + 120 * MM, y + 0.5, 0.1, False))
+    assert sorted(find_levels(pd)) == [("1FL", 200.5), ("RFL", 180.5)]

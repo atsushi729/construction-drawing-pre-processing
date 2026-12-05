@@ -56,7 +56,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
         prior = MM / info["scale_den"] if info.get("scale_den") else None
         if info["kind"] == "elev":
             regs[info["sheet_no"]] = register_elev(pd, prior)
-        elif info["kind"] == "plan":
+        elif info["kind"] in ("plan", "fdn_plan"):
             regs[info["sheet_no"]] = register_plan(pd, prior)
 
     # 1b) シート間の合意で縮尺を再推定（寸法が欠けた/誤ったシートの救済）
@@ -72,6 +72,10 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
     for sn, r in (regs.items() if global_refit else []):
         for ax in ("x", "y", "u", "z"):
             m = r.get(ax)
+            # 階の高さは棟ごとに違う(平屋の棟の RFL と多層の棟の RFL)。同じ図の横方向と縮尺が合っている
+            # 高さ方向は、他シートの階の高さに合わせ直さない
+            if ax == "z" and m and r.get("u") and abs(r["u"].s / m.s - 1) < 0.02:
+                continue
             if m:
                 m2, note = refit_with_global(m, pages_by_sn[sn].spans, gmed,
                                              order_key=level_key if ax == "z" else natural_key)
@@ -92,7 +96,8 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
     # 2) 通り芯台帳（シート間で同じ通り芯の座標が一致しているか）
     # シートごとに原点(座標0の通り芯)が違うことがあるので、共通する通り芯で位置をそろえてから比べる
     grid_obs = defaultdict(list)   # label -> [(sheet, family, coord)]
-    plan_axes = [(info["sheet_no"], fam, m) for info in sheets if info["kind"] == "plan" and regs.get(info["sheet_no"])
+    plan_axes = [(info["sheet_no"], fam, m) for info in sheets
+                 if info["kind"] in ("plan", "fdn_plan") and regs.get(info["sheet_no"])
                  for fam, m in (("V", regs[info["sheet_no"]]["x"]), ("H", regs[info["sheet_no"]]["y"])) if m]
     for (sn, fam, m), off in zip(plan_axes, align_grid_axes([m.coords for _, _, m in plan_axes])):
         for l, c in m.coords.items():
@@ -134,7 +139,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
         if info["kind"] == "plan" and r:
             li = levels_order.index(info["level"])
             story = levels_order[li - 1][:-1] if plan_column_story == "below" and li > 0 else info["level"][:-1]
-            members = detect_plan_members(pd, r, info["level"], story)
+            members = detect_plan_members(pd, r, info["level"], info.get("col_story") or story)
         elif info["kind"] == "elev" and r:
             fam_axis = "X" if family.get(info["frame"], "H" if info["frame"].startswith("Y") else "V") == "H" else "Y"
             members = detect_elev_members(pd, r, info["frame"], fam_axis, levels_order)

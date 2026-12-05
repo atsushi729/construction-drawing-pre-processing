@@ -270,9 +270,16 @@ def classify(tb: dict) -> dict:
     m = re.search(r"1/(\d+)", (tb.get("scale") or "").replace(" ", ""))
     info["scale_den"] = int(m.group(1)) if m else None
     # 「2階伏図」「2階床梁伏図」「1階柱壁2階床梁伏図」(=1階の柱・壁と2階の床・梁)。階は床の階
-    if m := re.search(r"(\d+|R)階(?:床梁|床|梁)?伏図", title):
-        info.update(kind="plan", level=f"{m.group(1)}FL")
-    elif m := re.match(r"^([A-Z]+\d+[a-z]?)通り軸組図", title):
+    # 「屋根床梁伏図」は R階。柱の階が書いてあれば(「1階柱壁」)、柱はその階とする
+    if m := re.search(r"(?:(\d+|R)階|屋根)(?:床梁|床|梁)?伏図", title):
+        info.update(kind="plan", level=f"{m.group(1) or 'R'}FL")
+        if c := re.search(r"(\d+)階柱", title):
+            info["col_story"] = f"{c.group(1)}F"
+    elif "基礎伏図" in title:
+        info["kind"] = "fdn_plan"
+    elif "基礎リスト" in title:
+        info["kind"] = "fdn_list"
+    elif m := re.match(r"^([A-Z]+\d+[a-z]?)[\-‐]?通り軸組図", title):
         info.update(kind="elev", frame=m.group(1))
     elif "柱リスト" in title:
         info["kind"] = "col_list"

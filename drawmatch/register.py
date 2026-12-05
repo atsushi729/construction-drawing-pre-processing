@@ -17,6 +17,7 @@ from .extract import MM, PageData, Span
 
 GRID_LABEL_RE = re.compile(r"^[A-Z]{1,2}\d{1,3}[a-z]?$|^[A-Z]$")
 LEVEL_RE = re.compile(r"^(\d+|R|B\d+)FL$")
+OFFSET_LEVEL_RE = re.compile(r"^((?:\d+|R|B\d+)FL)([+\-]\d{3,5})$")   # 1FL+3050: 1FL から 3050mm 上
 DIM_RE = re.compile(r"^\d{3,6}$")
 
 
@@ -363,7 +364,7 @@ def find_level_lines(pd: PageData, min_len=30 * MM):
     runs = None
     out = []
     for sp in pd.spans:
-        if not LEVEL_RE.match(sp.text):
+        if not (LEVEL_RE.match(sp.text) or OFFSET_LEVEL_RE.match(sp.text)):
             continue
         cands = [s for s in hs if s.x0 - 3 * MM <= sp.cx <= s.x1 + 3 * MM and -1.0 * MM <= s.y0 - sp.y1 <= 3 * MM]
         if cands:
@@ -381,8 +382,30 @@ def find_level_lines(pd: PageData, min_len=30 * MM):
     return out
 
 
-def find_levels(pd: PageData):
-    return [(n, p) for n, p, _, _ in find_level_lines(pd)]
+def find_levels(pd: PageData, roof_min_mm=2000):
+    """階の名前と紙面のy。基準階からの差で書いたレベル(1FL+3050)は、平屋などで最上階の床に名前が
+    ない場合の屋根(RFL)とみなす。対象は、名前のある階より上で最も高いもの1つだけで、文字が基準階の
+    文字と同じ列(横に 20mm 以内)にあり、差が階の高さ程度(roof_min_mm 以上)のもの。
+    それ以外の差つきのレベル(梁天端の注記など)は使わない。"""
+    raw = find_level_lines(pd)
+    named = {n: p for n, p, _, _ in raw if LEVEL_RE.match(n)}
+    out = list(named.items())
+    if "RFL" in named:
+        return out
+    label_x = {sp.text: sp.cx for sp in pd.spans if LEVEL_RE.match(sp.text)}
+    roof = []
+    for n, p, _, _ in raw:
+        m = OFFSET_LEVEL_RE.match(n)
+        if not m or m.group(1) not in named or int(m.group(2)) < roof_min_mm:
+            continue
+        sp = next((s for s in pd.spans if s.text == n), None)
+        if sp is None or abs(sp.cx - label_x[m.group(1)]) > 20 * MM:
+            continue
+        if all(level_key(m.group(1)) >= level_key(k) for k in named):   # 名前のある最上階より上
+            roof.append((int(m.group(2)), p))
+    if roof:
+        out.append(("RFL", max(roof)[1]))
+    return out
 
 
 def register_elev(pd: PageData, prior_s):
