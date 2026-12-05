@@ -1,4 +1,5 @@
 """生成→解析→評価を通しで回す回帰テスト。  uv run pytest -q"""
+import json
 import os
 import sys
 import tempfile
@@ -347,6 +348,36 @@ def test_search_forms():
     plan = next(s for s in res["sheets"] if s["kind"] == "plan")
     r = query(db, plan["sheet_no"])
     assert r["type"] == "sheet" and r["result"]["shares_members_with"]
+
+
+def test_search_real_style_ids(tmp_path):
+    """実図面の図番(C-12-1)と、棟ごとの小文字付き通り芯(X1a)で検索できる。"""
+    import sqlite3
+    db = tmp_path / "g.db"
+    con = sqlite3.connect(db)
+    con.executescript("""
+      CREATE TABLE sheets(sheet_no, title, page, kind);
+      CREATE TABLE instances(id, kind, floor, mark, mark_state, key_json, type_json);
+      CREATE TABLE appearances(instance_id, sheet_no, page, bbox_json, label, measured_json, inferred_from);
+      CREATE TABLE conflicts(instance_id, type, sheet_no, detail_json);
+      CREATE TABLE types(kind, mark, floor, B, D, notes_json, sheet_no, bbox_json);
+      CREATE TABLE refs(sheet_no, detail, target, state);""")
+    con.execute("INSERT INTO sheets VALUES('C-12-1','1階伏図',7,'plan')")
+    for key, mark in [(["column", "2F", "X1a", "Y3a"], "C4"), (["column", "2F", "X1b", "Y3a"], "C5"),
+                      (["beam", "1FL", "X3a", "Y3a", "Y4a", "1/2"], "FB4"),
+                      (["beam", "1FL", "X3a", "Y3a", "Y4a", "2/2"], "FB8")]:
+        iid = "|".join(key)
+        con.execute("INSERT INTO instances VALUES(?,?,?,?,?,?,NULL)",
+                    (iid, key[0], key[1], mark, "verified", json.dumps(key)))
+        con.execute("INSERT INTO appearances VALUES(?,'C-12-1',7,'[0,0,1,1]',?,'{}',NULL)", (iid, mark))
+    con.commit()
+    r = query(db, "C-12-1")
+    assert r["type"] == "sheet" and len(r["result"]["members"]) == 4
+    r = query(db, "2f x1a y3a")
+    assert r["type"] == "location" and [i["mark"] for i in r["result"]] == ["C4"]
+    r = query(db, "1FL X3a Y4a-Y3a")
+    assert [i["mark"] for i in r["result"]] == ["FB4", "FB8"]     # 途中で切れた梁は両方
+    assert query(db, "2F")["result"] == []                         # 通り芯なしは全件にしない
 
 
 def _axis(coords, a, sign, ax, den=400):
