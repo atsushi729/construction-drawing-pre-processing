@@ -473,3 +473,32 @@ def test_plan_footings():
     got = {m.label: m.key for m in detect_plan_footings(pd, {"x": mx, "y": my})}
     assert got == {"F48": ("footing", "FDN", "X1c", "Y3c"), "F43": ("footing", "FDN", "X1c", "Y2c~Y3c"),
                    "F41": ("footing", "FDN", "X2c", "Y2c")}
+
+
+def test_infer_omitted_marks():
+    """軸組図の注記「柱符号は下階に倣う」「梁符号は上階に倣う」で符号を補う。部材があることは伏図の出現で
+    確かめ、その階にその符号のリスト定義がなければ補わない。最も低い階(基礎梁)には補わない。"""
+    from drawmatch.pipeline import infer_omitted_marks, read_mark_notes
+    from drawmatch.extract import PageData, Span
+    pd = PageData(0, 1191, 842)
+    pd.spans = [Span("・柱符号は下階に倣う", 0, 0, 50, 5), Span("・梁符号は上階に倣う", 0, 6, 50, 11)]
+    notes = read_mark_notes(pd)
+    assert notes == {"column": "below", "beam": "above"}
+    mu = _axis({"X1": 0, "X2": 6000}, 100, 1, "x")
+    mz = _axis({"1FL": 0, "2FL": 4000, "3FL": 7000, "RFL": 10000}, 500, -1, "y")
+    sheets = [{"sheet_no": "E", "kind": "elev", "frame": "Y1", "page": 0}]
+
+    def app(id_, sheet, kind, key, label):
+        floor = key[1]
+        return {"id": id_, "sheet": sheet, "kind": kind, "key": key, "floor": floor, "label": label,
+                "label_bbox": [0, 0, 1, 1]}
+    apps = [app("E#0", "E", "column", ("column", "1F", "X1", "Y1"), "C1"),
+            app("E#1", "E", "beam", ("beam", "RFL", "Y1", "X1", "X2"), "G1"),
+            app("P#0", "P", "column", ("column", "2F", "X1", "Y1"), "C1"),
+            app("P#1", "P", "column", ("column", "3F", "X1", "Y1"), "C1"),   # リストに C1@3F がない
+            app("P#2", "P", "beam", ("beam", "3FL", "Y1", "X1", "X2"), "G1"),
+            app("P#3", "P", "beam", ("beam", "1FL", "Y1", "X1", "X2"), "FG1")]
+    tindex = {("column", "C1", "1F"): {}, ("column", "C1", "2F"): {}}
+    got = infer_omitted_marks(sheets, {"E": {"u": mu, "z": mz}}, apps, {0: notes}, tindex)
+    assert sorted((a["key"], a["label"], a["inferred_from"]) for a in got) == \
+        [(("beam", "3FL", "Y1", "X1", "X2"), "G1", "E#1"), (("column", "2F", "X1", "Y1"), "C1", "E#0")]

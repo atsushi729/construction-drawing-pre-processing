@@ -35,7 +35,8 @@ def _instance(con, iid):
         "type": None if not tdef else {"mark": tdef["mark"], "floor": tdef["floor"], "B": tdef["B"], "D": tdef["D"],
                                        "notes": J(tdef["notes_json"]), "sheet": tdef["sheet_no"], "bbox": J(tdef["bbox_json"])},
         "appearances": [{"sheet": a["sheet_no"], "title": a["title"], "page": a["page"], "bbox": J(a["bbox_json"]),
-                         "label": a["label"], "measured": J(a["measured_json"])} for a in apps],
+                         "label": a["label"], "measured": J(a["measured_json"]),
+                         "inferred_from": a["inferred_from"]} for a in apps],
         "conflicts": [{"type": c["type"], "sheet": c["sheet_no"], "detail": J(c["detail_json"])} for c in confl],
     }
 
@@ -119,7 +120,8 @@ def format_result(res) -> str:
         lines.append(f"■ {it['id']}  符号={it['mark']} [{it['mark_state']}]  定義: {tdesc}")
         for a in it["appearances"]:
             meas = ", ".join(f"{k}={v}" for k, v in a["measured"].items())
-            lines.append(f"    {a['sheet']} {a['title']:<10} p.{a['page'] + 1:<3} 符号={a['label'] or '(なし)':<5} 実測 {meas}")
+            how = " (注記から補完)" if a["inferred_from"] else ""
+            lines.append(f"    {a['sheet']} {a['title']:<10} p.{a['page'] + 1:<3} 符号={a['label'] or '(なし)':<5}{how}" + (f" 実測 {meas}" if meas else ""))
         for c in it["conflicts"]:
             lines.append(f"    ⚠ {c['type']} {c['sheet'] or ''} {c['detail']}")
     return "\n".join(lines)

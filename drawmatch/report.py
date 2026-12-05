@@ -57,7 +57,8 @@ def _instance_block(cr, it, titles):
     crops = []
     for a in it["appearances"]:
         meas = ", ".join(f"{k}={v}" for k, v in a["measured"].items())
-        crops.append(_crop_div(cr, a["sheet"], a["title"], a["bbox"], f'符号: {a["label"] or "(なし)"} / 実測 {meas}'))
+        how = "（注記から補完）" if a.get("inferred_from") else ""
+        crops.append(_crop_div(cr, a["sheet"], a["title"], a["bbox"], f'符号: {a["label"] or "(なし)"}{how} / 実測 {meas}'))
     if t:
         crops.append(_crop_div(cr, t["sheet"], titles.get(t["sheet"]), t["bbox"],
                                f'リスト定義 {t["mark"]} {t["floor"]}: {t["B"]}×{t["D"]}', pad=25))
