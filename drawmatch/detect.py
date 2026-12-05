@@ -31,6 +31,8 @@ def mark_kind(text: str):
         return "column"
     if p in ("G", "B", "FG", "FB", "FCG", "FCB", "CG", "CB", "SG"):
         return "beam"
+    if p == "F":
+        return "footing"
     return "slab"
 
 
@@ -473,6 +475,89 @@ def detect_plan_members(pd: PageData, reg, level: str, column_story: str | None,
     return members
 
 
+FDN = "FDN"   # 基礎の「階」
+
+
+def _footing_member(sp, key, center, bbox):
+    m = Member("footing", bbox, center, {}, key, FDN)
+    m.label, m.label_bbox = mark_name(sp.text), sp.bbox
+    m.assoc_cost_mm = round(_pt_rect_dist(sp.cx, sp.cy, bbox) / MM, 2)
+    return m
+
+
+def detect_plan_footings(pd: PageData, reg, tol=2500) -> list[Member]:
+    """基礎伏図の基礎を、符号(F1 など)から最寄りの通り芯の交点(tol 以内)に置く(基礎はふつう柱の下にある)。
+    符号は基礎の脇に書かれ、基礎下端レベル(<+640>)を添えることがある。
+    同じ交点に別々の符号が集まったら、交点に近い符号を残し、ほかは交点から遠い方向を通り芯から外れた
+    基礎(挟む通り芯の組)とする(柱のない位置の基礎)。"""
+    mx, my = reg["x"], reg["y"]
+    if not mx or not my:
+        return []
+    env = _envelope(mx, my, margin_mm=3000)
+    cands = []
+    for sp in pd.spans:
+        if mark_kind(sp.text) != "footing" or sp.vertical or not _inside(sp.bbox, env):
+            continue
+        X, Y = mx.to_mm(sp.cx), my.to_mm(sp.cy)
+        sr = _region_series(mx, my, X, Y)
+        (nx, cx), (ny, cy) = _snap(mx, X, tol, sr), _snap(my, Y, tol, sr)
+        if "@" not in nx + ny:   # 通り芯の外側は除く
+            cands.append([sp, X, Y, sr, nx, cx, ny, cy])
+    at = {}
+    for c in cands:
+        at.setdefault((c[4], c[6]), []).append(c)
+    for cs in at.values():
+        if len({mark_name(c[0].text) for c in cs}) < 2:
+            continue
+        keep = min(cs, key=lambda c: abs(c[1] - c[5]) + abs(c[2] - c[7]))
+        for c in cs:
+            if mark_name(c[0].text) == mark_name(keep[0].text):
+                continue
+            if abs(c[1] - c[5]) > abs(c[2] - c[7]):
+                c[4], c[5] = _snap(mx, c[1], 0, c[3])
+            else:
+                c[6], c[7] = _snap(my, c[2], 0, c[3])
+    out = []
+    for sp, X, Y, sr, nx, cx, ny, cy in cands:
+        px, py = mx.to_pt(cx), my.to_pt(cy)
+        bbox = [min(px, sp.x0), min(py, sp.y0), max(px, sp.x1), max(py, sp.y1)]
+        out.append(_footing_member(sp, ("footing", FDN, nx, ny), {"X": round(cx), "Y": round(cy)}, bbox))
+    return out
+
+
+def detect_elev_footings(pd: PageData, reg, frame: str, frame_axis: str, tol=2500, on_tol=600) -> list[Member]:
+    """軸組図の基礎。最も低い階の線より下にある符号を、そばに描かれた基礎の外形(矩形)に結び付け、
+    外形の中心が通り芯から on_tol 以内ならその通り芯、外れていれば挟む通り芯の組に置く。
+    外形が見つからなければ、符号の位置から最寄りの通り芯(tol 以内)に置く。"""
+    mu, mz = reg["u"], reg["z"]
+    if not mu or not mz:
+        return []
+    env = _envelope(mu, mz, margin_mm=4000)
+    z_low = min(mz.coords.values())
+    sr = _series(frame)
+    boxes = [b for b in pd.boxes if mz.to_mm(b.cy) < z_low and 600 <= b.w / mu.s <= 6000]
+    out = []
+    for sp in pd.spans:
+        if mark_kind(sp.text) != "footing" or sp.vertical or not _inside(sp.bbox, env):
+            continue
+        U, Z = mu.to_mm(sp.cx), mz.to_mm(sp.cy)
+        if Z >= z_low:
+            continue
+        near = [b for b in boxes if _pt_rect_dist(sp.cx, sp.cy, b.bbox) <= 2 * sp.h]
+        if near:
+            b = min(near, key=lambda b: _pt_rect_dist(sp.cx, sp.cy, b.bbox))
+            g, uc = _snap(mu, mu.to_mm(b.cx), on_tol, sr)
+        else:
+            g, uc = _snap(mu, U, tol, sr)
+        if "@" in g:
+            continue
+        key = ("footing", FDN) + ((g, frame) if frame_axis == "X" else (frame, g))
+        pu = mu.to_pt(uc)
+        bbox = [min(pu, sp.x0), sp.y0, max(pu, sp.x1), sp.y1]
+        out.append(_footing_member(sp, key, {"U": round(uc), "Z": round(Z)}, bbox))
+    return out
+
+
 def detect_elev_by_marks(pd: PageData, reg, frame: str, frame_axis: str, col_tol=1800, beam_tol=1200):
     """軸組図の柱・梁を符号の文字から決める。柱の符号は柱の脇の階の途中、梁の符号は梁が載る階の線の
     すぐ上(基礎梁は下)にある前提。梁のスパンは、この図で柱がある通り芯で区切る。"""
@@ -524,8 +609,8 @@ def detect_elev_members(pd: PageData, reg, frame: str, frame_axis: str, levels_o
     n_cols = sum(m.kind == "column" for m in members)
     beams_only = n_marks == 0 and n_cols == 0 and any(mark_kind(sp.text) == "beam" for sp in pd.spans)
     if (n_marks and n_cols < 0.5 * n_marks) or beams_only:
-        return detect_elev_by_marks(pd, reg, frame, frame_axis)
-    return members
+        members = detect_elev_by_marks(pd, reg, frame, frame_axis)
+    return members + detect_elev_footings(pd, reg, frame, frame_axis)
 
 
 def detect_elev(pd: PageData, reg, frame: str, frame_axis: str, levels_order: list, grid_tol=400):

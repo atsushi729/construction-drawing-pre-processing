@@ -355,6 +355,23 @@ def _axis(coords, a, sign, ax, den=400):
     return AxisMap(list(coords), coords, a, MM / den, sign, "dims", 0, axis=ax)
 
 
+def test_titles_and_marks():
+    """実図面の図名・符号の書き方(基礎伏図、屋根床梁伏図、「X1a-通り」、基礎の符号、±0、片持ち小梁)。"""
+    from drawmatch.detect import mark_kind, mark_name
+    from drawmatch.extract import classify
+    from drawmatch.schedule import header_marks
+    assert classify({"title": "基礎伏図"})["kind"] == "fdn_plan"
+    assert classify({"title": "基礎リスト(A棟)"})["kind"] == "fdn_list"
+    assert (lambda i: (i["kind"], i["level"]))(classify({"title": "柱壁・屋根床梁伏図"})) == ("plan", "RFL")
+    i = classify({"title": "1階柱壁R階床梁伏図"})
+    assert (i["level"], i["col_story"]) == ("RFL", "1F")
+    assert classify({"title": "X1a-通り軸組図"})["frame"] == "X1a"
+    assert [(mark_kind(t), mark_name(t)) for t in ("F23 <+640>", "F21(t=500)", "G2 (±0)", "CB2", "SG1")] == \
+        [("footing", "F23"), ("footing", "F21"), ("beam", "G2"), ("beam", "CB2"), ("beam", "SG1")]
+    assert header_marks("G2,G16") == ["G2", "G16"]
+    assert header_marks("G12(A)") == ["G12", "G12A"]
+
+
 def test_cad_style_schedule():
     """実図面 C-19 にならったリスト。「符号」の行に符号(複数をまとめた欄を含む)、行見出しは「4」と「階」を
     縦に並べたもの、寸法はセルの断面図の数字(横書き=B、縦書き=D)。斜線だけのセルは部材なし。
@@ -440,3 +457,19 @@ def test_small_beam_from_lines_and_split_spans():
     assert got["B50A"] == ("beam", "2FL", "X1a~X2a@8100", "Y1a", "Y2a")
     assert got["G22"] == ("beam", "2FL", "Y1b", "X1b", "X2b", "1/2")
     assert got["G23"] == ("beam", "2FL", "Y1b", "X1b", "X2b", "2/2")
+
+
+def test_plan_footings():
+    """基礎伏図の基礎は符号から最寄りの交点に置く。同じ交点に別々の符号が集まったら、遠い方は
+    通り芯から外れた基礎とする(実図面 C-41-1 の F48 と F43)。"""
+    from drawmatch.detect import detect_plan_footings
+    from drawmatch.extract import PageData, Span
+    mx = _axis({"X1c": 0, "X2c": 6000}, 100, 1, "x")
+    my = _axis({"Y2c": 12000, "Y3c": 18000}, 700, -1, "y")
+    pd = PageData(0, 1191, 842)
+    for text, X, Y in (("F48", 300, 18800), ("F43", 400, 15800), ("F41 <+640>", 6500, 12700)):
+        x, y = mx.to_pt(X), my.to_pt(Y)
+        pd.spans.append(Span(text, x - 4, y - 2, x + 4, y + 2))
+    got = {m.label: m.key for m in detect_plan_footings(pd, {"x": mx, "y": my})}
+    assert got == {"F48": ("footing", "FDN", "X1c", "Y3c"), "F43": ("footing", "FDN", "X1c", "Y2c~Y3c"),
+                   "F41": ("footing", "FDN", "X2c", "Y2c")}

@@ -17,7 +17,8 @@ import numpy as np
 import pymupdf
 from scipy.optimize import linear_sum_assignment
 
-from .detect import associate_labels, detect_elev_members, detect_plan_members, mark_prefix
+from .detect import (associate_labels, detect_elev_members, detect_plan_by_marks, detect_plan_footings,
+                     detect_plan_members, mark_prefix)
 from .extract import MM, classify, load_page, norm_sheet_no, read_title_block
 from .register import (level_key, natural_key, refit_with_global, register_elev, register_plan, split_views,
                        view_title)
@@ -140,6 +141,11 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
             li = levels_order.index(info["level"])
             story = levels_order[li - 1][:-1] if plan_column_story == "below" and li > 0 else info["level"][:-1]
             members = detect_plan_members(pd, r, info["level"], info.get("col_story") or story, beam_width)
+        elif info["kind"] == "fdn_plan" and r:
+            # 基礎伏図: 基礎と、符号が書かれていれば基礎梁(最も低い階の梁)。基礎の外形を梁と取り違えない
+            # よう、梁は図形ではなく符号から置く
+            members = detect_plan_footings(pd, r) + [
+                m for m in detect_plan_by_marks(pd, r, levels_order[0], None, beam_width) if m.kind == "beam"]
         elif info["kind"] == "elev" and r:
             fam_axis = "X" if family.get(info["frame"], "H" if info["frame"].startswith("Y") else "V") == "H" else "Y"
             members = detect_elev_members(pd, r, info["frame"], fam_axis, levels_order)
