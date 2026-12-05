@@ -28,7 +28,8 @@ def _instance(con, iid):
     t = J(i["type_json"]) if i["type_json"] else None
     tdef = None
     if t:
-        tdef = con.execute("SELECT * FROM types WHERE kind=? AND mark=? AND floor=?", (i["kind"], t["mark"], t["floor"])).fetchone()
+        tdef = con.execute("SELECT * FROM types WHERE kind=? AND mark=? AND floor IS ?",
+                           (i["kind"], t["mark"], t["floor"])).fetchone()
     return {
         "id": i["id"], "kind": i["kind"], "floor": i["floor"], "mark": i["mark"], "mark_state": i["mark_state"],
         "type": None if not tdef else {"mark": tdef["mark"], "floor": tdef["floor"], "B": tdef["B"], "D": tdef["D"],

@@ -17,7 +17,7 @@ import numpy as np
 import pymupdf
 from scipy.optimize import linear_sum_assignment
 
-from .detect import associate_labels, detect_elev_members, detect_plan_members
+from .detect import associate_labels, detect_elev_members, detect_plan_members, mark_prefix
 from .extract import MM, classify, load_page, norm_sheet_no, read_title_block
 from .register import (level_key, natural_key, refit_with_global, register_elev, register_plan, split_views,
                        view_title)
@@ -32,6 +32,7 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
     # 1ページに複数の図があれば、図ごとに1シートとして扱う(図番に枝番 -1, -2… を付ける)。
     # 以降の pages は、シートと同じ並びの図ごとの PageData。
     sheets, pages = [], []
+    page_types = []   # 複数の図に分けたページのリスト。表は図から離れて描かれるので、ページ全体から読む
     for i, p in enumerate(doc):
         pd = load_page(p, i)
         tb = read_title_block(pd)
@@ -44,8 +45,9 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
             continue
         for k, vpd in enumerate(views, 1):
             info = classify({"title": view_title(vpd), "scale": tb.get("scale")})
-            info.update(sheet_no=f"{sn}-{k}", page=pd.index)
+            info.update(sheet_no=f"{sn}-{k}", page=pd.index, split=True)
             sheets.append(info); pages.append(vpd)
+        page_types += [dict(t, sheet=sn) for t in parse_schedule(pd)]
 
     conflicts, references, notes = [], [], []
     regs = {}
@@ -113,8 +115,18 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
                                   "detail": {"grid": l, "this_sheet_mm": round(c), "median_mm": round(med)}})
 
     # 3) 部材検出と符号の紐付け
+    # 3a) リスト(部材タイプ)。表題に「柱リスト」「梁リスト」とないシート(「部材リスト」「片持ち梁・小梁」など)も、
+    # 符号の表があればリストとして読む。梁幅は、伏図で梁の線を探すときに使う
+    types = list(page_types)
+    for info, pd in zip(sheets, pages):
+        if info["kind"] in ("col_list", "beam_list", "unknown") and not info.get("split"):
+            ts = parse_schedule(pd)
+            if ts and info["kind"] == "unknown":
+                info["kind"] = "list"
+            types += [dict(t, sheet=info["sheet_no"]) for t in ts]
+    beam_width = {(t["mark"], t["floor"]): t["B"] for t in types if t["kind"] == "beam" and t["B"]}
+
     apps = []
-    types = []
     for info, pd in zip(sheets, pages):
         sn = info["sheet_no"]
         r = regs.get(sn)
@@ -126,12 +138,9 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
         elif info["kind"] == "elev" and r:
             fam_axis = "X" if family.get(info["frame"], "H" if info["frame"].startswith("Y") else "V") == "H" else "Y"
             members = detect_elev_members(pd, r, info["frame"], fam_axis, levels_order)
-        elif info["kind"] in ("col_list", "beam_list"):
-            for t in parse_schedule(pd, "column" if info["kind"] == "col_list" else "beam"):
-                t["sheet"] = sn
-                types.append(t)
-        if members and all(m.label is None for m in members):   # 図形から検出した部材に符号を割り当てる
-            associate_labels(members, pd, method=assoc_method)
+        shaped = [m for m in members if m.kind in ("column", "beam")]
+        if shaped and all(m.label is None for m in shaped):   # 図形から検出した部材に符号を割り当てる
+            associate_labels(shaped, pd, method=assoc_method)
         for k, m in enumerate(members):
             g = _global_xy(m, info, grid_coord, family, (r or {}).get("u_offset", 0))
             apps.append({"id": f"{sn}#{k}", "sheet": sn, "page": info["page"], "kind": m.kind,
@@ -154,8 +163,10 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
     instances = build_instances(apps)
 
     # 5) 符号の合議・リストとの結合・寸法照合
+    # floor=None は階の行がないリスト(基礎梁・小梁など)の、全階共通の定義
+    # リスト定義を読めた種別と符号の頭文字(C, G, FG…)。読めていないもの(鉄骨の SG など)は未定義を判定しない
     tindex = {(t["kind"], t["mark"], t["floor"]): t for t in types}
-    listed_kinds = {t["kind"] for t in types}   # リスト定義を読めた種別。読めていない種別は未定義を判定しない
+    listed = {(t["kind"], mark_prefix(t["mark"])) for t in types}
     by_id = {a["id"]: a for a in apps}
     for inst in instances.values():
         labs = [(by_id[a]["label"], by_id[a]["sheet"]) for a in inst["apps"] if by_id[a]["label"]]
@@ -173,9 +184,10 @@ def analyze(pdf_path: str, db_path: str, assoc_method="hungarian", plan_column_s
                               "detail": {"labels": dict(cnt)},
                               "evidence": [{"sheet": by_id[a]["sheet"], "bbox": by_id[a]["bbox"], "label": by_id[a]["label"]}
                                            for a in inst["apps"]]})
-        t = tindex.get((inst["kind"], inst["mark"], inst["floor"])) if inst["mark"] else None
+        t = (tindex.get((inst["kind"], inst["mark"], inst["floor"])) or tindex.get((inst["kind"], inst["mark"], None))
+             if inst["mark"] else None)
         inst["type"] = {k: t[k] for k in ("mark", "floor", "B", "D", "sheet")} if t else None
-        if inst["mark"] and not t and inst["kind"] in listed_kinds:
+        if inst["mark"] and not t and (inst["kind"], mark_prefix(inst["mark"])) in listed:
             conflicts.append({"type": "undefined_mark", "instance": inst["id"],
                               "detail": {"mark": inst["mark"], "floor": inst["floor"]},
                               "evidence": [{"sheet": by_id[a]["sheet"], "bbox": by_id[a]["bbox"]} for a in inst["apps"]]})

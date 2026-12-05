@@ -14,8 +14,11 @@ from scipy.optimize import linear_sum_assignment
 
 from .extract import MM, PageData
 
-# 符号。梁は天端レベルを括弧書きで添えることがある: G22(+490), B50A(-10~-1210)
-MARK_RE = re.compile(r"^((C|G|B|FG|FB|FCG|FCB|CG|SC|S)\d+[A-Za-z]?)(?:\(([+\-]?\d+(?:~[+\-]?\d+)?)\))?$")
+# 符号。梁は天端レベルを括弧書きで添えることがある: G22(+490), B50A(-10~-1210), G2 (±0)
+# 基礎(F1)は基礎下端レベルやラップルコンクリートの厚さを添えることがある: F23 <+640>, F21(t=500)
+# 鉄骨は SC/SP(柱)、SG(梁)
+MARK_RE = re.compile(r"^((C|G|B|FG|FB|FCG|FCB|CG|CB|SC|SP|SG|S|F)\d+[A-Za-z]?)"
+                     r"(?:\s?(?:\(([+\-±]?\d+(?:~[+\-±]?\d+)?)\)|<[^>]*>|\(t=\d+\)))?$")
 
 
 def mark_kind(text: str):
@@ -23,11 +26,19 @@ def mark_kind(text: str):
     if not m:
         return None
     p = m.group(2)
-    if p in ("C", "SC"):
+    if p in ("C", "SC", "SP"):
         return "column"
-    if p in ("G", "B", "FG", "FB", "FCG", "FCB", "CG"):
+    if p in ("G", "B", "FG", "FB", "FCG", "FCB", "CG", "CB", "SG"):
         return "beam"
     return "slab"
+
+
+def mark_prefix(mark: str) -> str:
+    return re.match(r"^[A-Z]*", mark).group(0)
+
+
+# 小梁の符号。大梁(G, FG…)は柱の間に架かり通り芯上にあるが、小梁は通り芯から外れることがある
+SMALL_BEAM_PREFIX = ("B", "FB", "CB")
 
 
 def mark_name(text: str) -> str:

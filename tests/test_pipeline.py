@@ -347,3 +347,50 @@ def test_search_forms():
     plan = next(s for s in res["sheets"] if s["kind"] == "plan")
     r = query(db, plan["sheet_no"])
     assert r["type"] == "sheet" and r["result"]["shares_members_with"]
+
+
+def test_cad_style_schedule():
+    """実図面 C-19 にならったリスト。「符号」の行に符号(複数をまとめた欄を含む)、行見出しは「4」と「階」を
+    縦に並べたもの、寸法はセルの断面図の数字(横書き=B、縦書き=D)。斜線だけのセルは部材なし。
+    階の行がない表(基礎梁リスト)は全階共通。"""
+    from drawmatch.extract import PageData, Seg, Span
+    from drawmatch.schedule import parse_schedule
+    pd = PageData(0, 1191, 842)
+
+    def t(text, x, y, v=False):
+        pd.spans.append(Span(text, x - 3, y - 2.5, x + 3, y + 2.5, vertical=v))
+
+    def line(x0, y0, x1, y1):
+        pd.segs.append(Seg(x0, y0, x1, y1, 0.1, False))
+
+    def table(y0, marks, rows):
+        """rows: [(行見出しの文字のリスト, [セル: (B, D) または None])]"""
+        xs = [45, 70] + [70 + 60 * (k + 1) for k in range(len(marks))]
+        line(xs[0], y0 - 5, xs[-1], y0 - 5)
+        line(xs[0], y0 + 5, xs[-1], y0 + 5)
+        t("符号", 57, y0)
+        for k, mk in enumerate(marks):
+            t(mk, xs[k + 1] + 30, y0)
+        y = y0 + 5
+        for heads, cells in rows:
+            for n, h in enumerate(heads):
+                t(h, 57, y + 15 + 10 * n)
+            for k, c in enumerate(cells):
+                if c:
+                    t(str(c[0]), xs[k + 1] + 20, y + 40)
+                    t(str(c[1]), xs[k + 1] + 45, y + 20, v=True)
+            t("上端筋", 57, y + 50)
+            t("4-D22", xs[1] + 20, y + 50)
+            line(xs[0], y + 47, xs[-1], y + 47)   # 配筋の欄の罫線
+            y += 60
+            line(xs[0], y, xs[-1], y)
+        for x in xs:
+            line(x, y0 - 5, x, y)
+    table(50, ["G1", "G2,G16", "G12(A)"], [(["R", "階"], [(400, 800), (350, 600), None]),
+                                          (["4", "階"], [(400, 850), (350, 600), (400, 700)])])
+    table(300, ["FG1", "FB2"], [(["断", "面"], [(400, 1000), (300, 1650)])])
+    got = {(t["mark"], t["floor"]): (t["B"], t["D"]) for t in parse_schedule(pd)}
+    assert got == {("G1", "RFL"): (400, 800), ("G2", "RFL"): (350, 600), ("G16", "RFL"): (350, 600),
+                   ("G1", "4FL"): (400, 850), ("G2", "4FL"): (350, 600), ("G16", "4FL"): (350, 600),
+                   ("G12", "4FL"): (400, 700), ("G12A", "4FL"): (400, 700),
+                   ("FG1", None): (400, 1000), ("FB2", None): (300, 1650)}
