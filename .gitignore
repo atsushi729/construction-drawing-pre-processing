@@ -5,3 +5,10 @@ __pycache__/
 .DS_Store
 out/
 test_pdfs/*.pdf
+report/transcription/.cache/
+report/**/*.aux
+report/**/*.log
+report/**/*.fls
+report/**/*.fdb_latexmk
+report/**/*.out
+report/**/*.toc

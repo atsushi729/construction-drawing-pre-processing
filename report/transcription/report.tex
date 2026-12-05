@@ -1,0 +1,650 @@
+% 図面文字起こし手法の比較レポート
+% ビルド: cd report/transcription && latexmk -lualatex report.tex
+\documentclass[a4paper,11pt]{ltjsarticle}
+
+\usepackage[haranoaji]{luatexja-preset}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc,decorations.pathreplacing}
+\usepackage[hidelinks]{hyperref}
+\usepackage{geometry}
+\geometry{margin=22mm}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+\makeatletter\newcommand{\tabinput}[1]{\@@input #1 }\makeatother
+
+\title{構造図の文字起こし手法の比較\\
+\large VLM・物体検出+OCR・OCR を DVI 論文の評価軸で測る}
+\date{2026年11月30日}
+\author{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+構造図の文字起こしについて、OCR（Tesseract）、物体検出+OCR（PP-OCRv6の文字領域検出と認識）、VLM（Qwen2.5-VL 7B）の3手法を、
+Xu（2026, arXiv:2602.14162）の評価軸（BM25検索のPageR@$k$・MRR、E2E/Oracle正答率、質問タイプ別、テキスト品質の影響、前処理コスト）で比較した。
+対象は正解付きの合成構造図3セット（38ページ・90問）で、CAD出力のラスタ画像（cad）とスキャン相当の劣化画像（scan）の2条件で評価した。
+補助として、実図面8ページで文字起こしの忠実度も測った。
+
+文字起こしの精度は\textbf{物体検出+OCR}が最も高かった。
+検索ではcadでPageR@3 100\%・MRR 0.989、scanでも96.7\%を保った。正解ページの文字起こしに答えが書かれている割合（回答転記率）はcadで91.1\%で、OCR（83.3\%）とVLM（76.7\%）を有意に上回った。
+OCRはcadでは健闘したが、scanでPageR@3が98.9\%から42.2\%に落ちた。論文のスキャン文書での結果と同じ傾向である。
+VLMは劣化に強い一方、同じ符号を1つにまとめる、寸法を書き落とす、存在しない符号を書く、反復ループに陥るといった誤りがあり、cadの検索は最下位（PageR@3 77.8\%）だった。
+
+一方、文字起こしをテキストLLMに読ませるQAは、scanのOCR（6.7\%）を除いて30--41\%にとどまり、正しいテキスト層でも55.6\%だった。
+表や平面図を1行1項目に平らにすると、行・列や通り芯との対応が失われるためである。
+正解ページの\textbf{画像と質問を直接VLMに渡すと71.1\%}で、文字起こし経由のどの手法より34--42ポイント高かった。
+したがって、索引づくり（どのページかを探す）には物体検出+OCR（ベクターPDFならテキスト層）を使い、回答はページ画像をVLMに読ませる構成がよい。これは論文のDVIと同じ構成である。
+
+追加実験として水平補正を試した。ページ全体の傾き補正（デスキュー）はほとんど効かなかった。一方、物体検出+OCRで切り出した文字列ごとに向きをそろえると、90°回転した梁符号を読めるようになり、cadの回答転記率は91.1\%から97.8\%に上がった。
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+%======================================================================
+\section{目的}
+
+構造図から文字を読み取る方法として、次の3つを比較した。
+\begin{enumerate}
+  \item \textbf{OCR}：ページ画像全体に汎用OCRを1回かける。
+  \item \textbf{物体検出+OCR}：まず文字領域を物体として検出し、切り出した領域ごとに向きを判定して認識する。
+  \item \textbf{VLM}：ページ画像をVision Language Modelに渡し、書かれている文字を書き起こさせる。
+\end{enumerate}
+「文字起こしの精度」は、文字単位の一致率だけでは測りにくい。
+図面の利用場面では、読み取った文字で目的のページを探せるか、質問に答えられるかが問われるためである。
+そこで、Xu \cite{xu2026dvi} が工学図面のQAで用いた評価軸（検索のPageR@$k$・MRR、E2E正答率、Oracle正答率、質問タイプ別の内訳、テキスト品質の影響、前処理コスト）に合わせて比較した。
+
+%======================================================================
+\section{参照論文の評価軸}
+
+Xu \cite{xu2026dvi} は、図面集に対する質問応答で、前処理時に全ページをVLMで記述して埋め込む Pre-Ingestion（PI）と、
+前処理ではVLMを使わず、問い合わせ時に検索したページの原画像をVLMへ渡す Deferred Visual Ingestion（DVI）を比べた。
+評価は次の層からなる。
+
+\begin{description}
+  \item[検索層] 正解ページが上位$k$件に入る割合 PageR@$k$（$k=1,3$）と平均逆順位 MRR。検索は BM25（$k_1=1.5$, $b=0.75$）、top-$k=3$。
+  \item[E2E QA] 検索したtop-3ページをもとにした回答の正答率。数値は$\pm1\%$以内、文字列はキーワード一致で正解とする。
+  \item[Oracle / 変換率] 正解ページを直接与えたときの正答率（読み取り能力の上限）と、正解ページがtop-3に入ったときに正答できた割合。
+  \item[質問タイプ別] dimension / value / identification / specification / count の5タイプ。
+  \item[テキスト品質] ベクターPDF（CAD出力のテキスト層）とスキャン文書で、ページ本文を索引に入れる効果が逆転する（+21.3pp と $-$40.9pp）。
+  \item[前処理コスト] 前処理でのVLM呼び出し回数。
+\end{description}
+
+論文の主張は「VLMの読み取り能力（変換率93\%以上）よりも、検索が律速になる」である。
+本検証では「何を索引にし、何を読み手に渡すか」を文字起こし手法ごとに変え、同じ評価軸で比較する。
+
+%======================================================================
+\section{方法}
+
+\subsection{比較する手法}
+
+すべてApple M1 Pro（メモリ16GB）上でローカルに実行した。外部APIは使っていない。
+
+\begin{table}[h]
+\centering\small
+\begin{tabularx}{\linewidth}{lL}
+\toprule
+手法 & 実装 \\
+\midrule
+OCR & Tesseract 5（\code{jpn+eng}, \code{tessdata\_best}, \code{--psm 11}：疎な文字配置向け）をページ全体に1回かける。 \\
+物体検出+OCR & PP-OCRv6 の文字領域検出器（DBNet系, small）で文字列の四角形を検出し、向き分類器で回転を補正してから認識器（PP-OCRv6 rec small）で読む。RapidOCR（ONNX Runtime, CPU）。 \\
+VLM & Qwen2.5-VL 7B（Ollama, Q4\_K\_M）。ページ画像を長辺1792pxに縮小して1回で渡し、「出現ごとに1行ずつ、すべての文字を書き起こせ」と指示する。温度0。 \\
+VLM 2×2タイル & 補助条件。同じVLMに、ページを2×2に分割した画像（6\%重複）を4回渡して出力を連結する。解像度不足の影響を切り分ける。計算時間の都合で、合成図面2セット（25ページ、60問）・cad条件だけで実行した。 \\
+テキスト層 & 上限の参照。ベクターPDFのテキスト層をそのまま使う（論文のBridgeデータ相当）。 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+OCRと物体検出+OCRは文字の位置も返すので、上から下・左から右の順に1行1項目で並べた。VLMには同じく1行1項目で出力させた。
+全手法の出力に、共通の後処理として、数値・配筋記号の途中や和文字の間に認識器が入れた空白を詰める処理をかけた
+（例：PP-OCRv6 が200dpi画像で出す「7 0 0×7 0 0」を「700×700」に、Tesseract の「サン プル」を「サンプル」に）。
+別々の符号（「G1 G1」）の間の空白は残す。
+
+VLMは、同じ行を延々と繰り返す出力（反復ループ）に陥ることがある。予備実験では38ページ中15ページで、出力上限の2048トークンまで同じ16種類ほどの行を繰り返した。
+そこで出力をストリーミングで受け取り、周期1の繰り返しが24回、周期2以上の繰り返しが8回を超えた時点で生成を打ち切り、そこまでの出力を使った。
+閾値は、図面上の正当な繰り返し（軸組図の同じ梁符号が最大16個並ぶなど）を消さない値にした。
+
+\subsection{物体検出+OCRの処理}
+
+物体検出+OCRは、文字が書かれた領域を「物体」として先に見つけ、領域ごとに切り出して読む2段構えの手法である（図\ref{fig:detpipe}）。
+本検証のRapidOCRは、PaddleOCRのPP-OCR系モデル\cite{ppocr}をONNX Runtimeで動かす。各段階の設定は既定値のままとした。
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=4mm and 3.2mm,
+  st/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=13mm, text width=21mm, inner sep=2pt},
+  det/.style={st, fill=blue!7},
+  ocr/.style={st, fill=orange!10},
+  io/.style={st, fill=gray!10},
+  ar/.style={-{Stealth[length=2mm]}, semithick}]
+\node[io]  (in)  {ページ画像\\(200dpi, A3)};
+\node[det, right=of in]  (rs)  {縮小\\長辺2000px};
+\node[det, right=of rs]  (db)  {DBNet\\画素ごとの\\文字領域確率};
+\node[det, right=of db]  (bx)  {0.3で二値化\\→輪郭→回転矩形\\平均確率$\geq$0.5\\を1.6倍に膨張};
+\node[ocr, below=9mm of bx] (cr) {射影変換で\\水平に切り出し\\高さ/幅$\geq$1.5なら\\90°回転};
+\node[ocr, left=of cr] (cl) {向き分類\\0° / 180°\\(0.9超で反転)};
+\node[ocr, left=of cl] (rc) {文字認識\\信頼度$<$0.5は\\捨てる};
+\node[io,  left=of rc] (out) {文字列＋座標\\→読み順に整列\\→空白の後処理};
+\draw[ar] (in) -- (rs); \draw[ar] (rs) -- (db); \draw[ar] (db) -- (bx); \draw[ar] (bx) -- (cr);
+\draw[ar] (cr) -- (cl); \draw[ar] (cl) -- (rc); \draw[ar] (rc) -- (out);
+\draw[decorate, decoration={brace, amplitude=4pt}, thick] ($(rs.north west)+(0,1.5mm)$) -- ($(bx.north east)+(0,1.5mm)$)
+  node[midway, above=3pt, font=\small] {物体検出（PP-OCRv6 det small）};
+\draw[decorate, decoration={brace, amplitude=4pt, mirror}, thick] ($(rc.south west)+(0,-1.5mm)$) -- ($(cr.south east)+(0,-1.5mm)$)
+  node[midway, below=3pt, font=\small] {OCR（PP-OCRv4 cls ＋ PP-OCRv6 rec small）};
+\end{tikzpicture}
+\caption{物体検出+OCRの処理の流れ。青が文字領域の検出、橙が切り出した領域ごとの認識。}
+\label{fig:detpipe}
+\end{figure}
+
+\begin{description}
+  \item[検出] DBNetは、画像の各画素が文字領域に属する確率を出力するセグメンテーション型の検出器である（図\ref{fig:detsteps}(a)）。
+  確率を0.3で二値化して輪郭を取り、最小外接の回転矩形にする。矩形内の平均確率が0.5未満なら捨て、残りを1.6倍に膨らませて文字全体を囲む四角形（4点）にする。
+  四角形は傾いてよいので、回転した文字も1つの領域として取れる。
+  \item[切り出し] 四角形を射影変換で水平な小画像に切り出す。高さが幅の1.5倍以上なら縦書きとみなし90°回す。
+  \item[向き分類] 小画像が上下逆（180°）かを判定し、信頼度が0.9を超えれば反転する。
+  \item[認識] 文字列と信頼度を出す。信頼度0.5未満の結果は捨てる。
+\end{description}
+
+図\ref{fig:detsteps}は、合成図面の伏図1枚に対する実際の中間結果である。
+このページでは60個の四角形を検出し、50個を正しく読み、5個を誤読し、5個を信頼度不足で捨てた（四角形の中心に最も近いテキスト層の単語と比較）。
+誤りは、90°回転して書かれた梁符号に集中している。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{results/figures/det_steps.pdf}
+\caption{物体検出+OCRの中間結果（合成図面の伏図、cad、長辺2000pxに縮小後）。(a) DBNetが出力した確率マップ。文字のある場所だけが高い値になり、線や柱はほとんど拾わない。(b) 確率マップから作った四角形と認識結果。青は正しく読めたもの、赤は誤読、橙は信頼度0.5未満で捨てたもの。}
+\label{fig:detsteps}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{results/figures/det_crops.pdf}
+\caption{切り出した領域の例。(1) 射影変換後の切り出し、(2) 向き分類で反転した場合の画像、(3) 認識結果と判定。}
+\label{fig:detcrops}
+\end{figure}
+
+図\ref{fig:detcrops}に、切り出した領域の例を示す。
+寸法（22000）、柱符号（C1）、参照記号（S-08）、図面名（4階伏図）は正しく読めた。
+一方、90°回転して書かれた2文字の梁符号（G3, G4）は、切り出しの高さ/幅が1.24--1.40と1.5に届かず、縦書きと判定されない。そのため横倒しのまま認識器に渡り、「t0」「3」と誤読されるか、信頼度が低く捨てられた。
+表題欄の「図番」は、向き分類が180°（信頼度0.90）と判定して上下を反転させたため、「墨区」と読まれた。
+いずれも検出（どこに文字があるか）は正しく、誤りは切り出し後の向きの扱いで生じている。
+
+\subsection{データ}
+
+\begin{description}
+  \item[合成図面] 本リポジトリの生成器（\code{drawmatch.generator}）で、RC造の構造図セットを3つ作った（seed 1--3、realistic ノイズ。テキスト層を正解として使うため、1文字ずつ別オブジェクトで書く設定だけ外した）。
+  各セットは柱リスト・梁リスト・各階伏図・各通り軸組図からなり、計38ページ。Y方向の梁符号は90度回転して描かれる。
+  \item[実図面] CAD出力のRC造構造竣工図（31ページ、ベクターPDF）から8ページを選んだ。設計概要・標準図・リストなど和文の多い図面で、QAは作らず文字起こしの忠実度だけを測った。
+\end{description}
+
+画像は2条件で作った（図\ref{fig:cond}）。
+\begin{description}
+  \item[cad] ベクターPDFを200dpiでラスタ化（A3で3308×2339px）。CADから直接出力した図面画像に相当する。
+  \item[scan] 150dpiでラスタ化し、$\pm0.8^\circ$の回転、ぼかし（$\sigma=0.9$）、紙の地色、ガウスノイズ（$\sigma=14$）、ごみ、JPEG品質35を加えた。スキャン図面に相当する。
+\end{description}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{results/figures/conditions.png}
+\caption{同じ伏図の部分拡大。左：cad、右：scan。}
+\label{fig:cond}
+\end{figure}
+
+\subsection{質問}
+
+論文と同じく、質問には図番と図面名称を必ず含めた（例：「図番S-03『2階伏図』で、X1通りとX2通りの間の寸法(mm)は？」）。
+正解は生成器の正解データから作り、そのページのテキスト層に実際に描かれているものだけを採用した。
+各セットから5タイプを決めた数だけ無作為に選び、計90問とした（表\ref{tab:qtypes}）。
+
+\begin{table}[h]
+\centering\small
+\caption{質問タイプ}
+\label{tab:qtypes}
+\begin{tabularx}{\linewidth}{llrL}
+\toprule
+タイプ & 内容 & 問数 & 例（正解） \\
+\midrule
+dimension & 部材リストの断面寸法 & 24 & 柱リストで2階の柱C3の断面寸法は？（800×900） \\
+value & 伏図のスパン寸法、軸組図の階高 & 18 & 1FLから2FLまでの階高は？（4200） \\
+identification & 通り芯交点の柱符号、図番から図面名称 & 21 & X2通りとY2通りの交点の柱の符号は？（C3） \\
+specification & 配筋、縮尺 & 15 & 柱C1の帯筋は？（D13@100） \\
+count & シート上の符号の個数 & 12 & 2階伏図に記入された符号G3は何箇所？（4） \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{評価}
+
+\begin{description}
+  \item[検索] 各手法の文字起こしをそのままBM25の索引文書にした（英数字トークンと和文の文字bigram）。質問文で、同じ図面セット内のページを順位付けし、PageR@1・PageR@3・MRRを求めた。
+  \item[QA] 読み手は手法によらず同じテキストLLM（Qwen2.5 7B Instruct, 温度0）に固定した。手法の差が文字起こしの差だけから生じるようにするためである。
+  E2Eでは検索top-3ページの文字起こしを、Oracleでは正解ページの文字起こしだけを渡した。採点は論文と同じく、数値は$\pm1\%$、文字列はキーワード一致とした。
+  \item[VLM直接QA] 論文のDVIと同じ使い方として、正解ページの画像と質問をVLMに直接渡す条件も測った（Oracle条件のみ）。文字起こしを経由しない場合の上限を見るためである。
+  \item[回答転記率] 読み手の能力に左右されない指標として、正解ページの文字起こしに答えそのものが書かれているかを判定した（countは、その符号がちょうど正解の個数だけ書き起こされているか）。完全な読み手を仮定したOracle正答率の上限にあたる。
+  \item[忠実度（補助）] テキスト層との一致を、英数字トークン（符号・寸法・図番など）の多重集合F1、空白を除いた文字の多重集合F1、和文字の再現率で測った。
+\end{description}
+
+手法間の差には、同じ90問の正誤の差を問題単位でブートストラップ（5000回）した95\%信頼区間を付けた。
+
+%======================================================================
+\section{結果}
+
+\subsection{検索とQA（論文 Table 1--4 相当）}
+
+表\ref{tab:main}と図\ref{fig:main}に主結果を示す。
+
+\begin{table}[h]
+\centering\small
+\caption{検索（BM25）とQAの結果（\%、90問）。vector はテキスト層。変換率は正解ページがtop-3に入った質問のうちE2Eで正答した割合。}
+\label{tab:main}
+\begin{tabular}{llrrrrrr}
+\toprule
+条件 & 手法 & PageR@1 & PageR@3 & MRR & E2E & Oracle & 変換率 \\
+\midrule
+\tabinput{results/tables/main.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{results/figures/main.pdf}
+\caption{手法ごとのPageR@3（淡色）・E2E・Oracle（濃色）。}
+\label{fig:main}
+\end{figure}
+
+\paragraph{検索} 論文が最も重視する検索層では、物体検出+OCRが両条件で最も安定していた（cad: PageR@1 97.8\%、PageR@3 100\%、scan: PageR@3 96.7\%）。
+OCRはcadでは98.9\%だったが、scanでは42.2\%に落ちた。
+VLMはcadで77.8\%と、3手法で最も低かった。後述のとおり、VLMは図面の文字を「書き起こす」のではなく「要約する」傾向があり、索引に必要な語が抜けるためである。
+
+\paragraph{QA} 文字起こしを読み手LLMに渡すQAは、scanのOCRを除いてE2Eで30--41\%、Oracleで29--41\%にとどまった。
+テキスト層を渡しても55.6\%（Oracle 58.9\%）であり、検索ではなく\textbf{読み手が律速}になっている。
+これは論文の「検索が律速、VLMの変換率は93\%以上」と逆の結果だが、論文の読み手は原画像を見るVLM（Gemini 3.1 Pro）である点が違う。
+本検証の読み手は、表や平面図を1行1項目に平らにしたテキストしか見ないため、「どの列の値か」「どの通り芯の交点か」を復元できない。
+
+\paragraph{VLM直接QA} 正解ページの画像と質問をVLMに直接渡すと、Oracle正答率は71.1\%だった。
+文字起こし経由の3手法より34--42ポイント高く（表\ref{tab:ci}、いずれも95\%信頼区間が0を含まない）、テキスト層を読ませた場合（58.9\%）も上回った（差+12.2ポイント、区間は$-$1.1〜+25.6でわずかに0をまたぐ）。
+同じ7BのVLMでも、文字起こしをさせるより、質問を持たせて画像を見せるほうがはるかに正確である。論文のDVIの設計思想（索引は位置特定だけに使い、理解は問い合わせ時に原画像で行う）を支持する結果である。
+
+\subsection{回答転記率：読み手に依存しない上限}
+
+表\ref{tab:recall}は、正解ページの文字起こしに答えが書かれている割合である。読み手の能力を取り除いた、文字起こしそのものの比較になる。
+
+\begin{table}[h]
+\centering\small
+\caption{回答転記率（\%）。countは符号がちょうど正解の個数だけ書き起こされている割合。}
+\label{tab:recall}
+\begin{tabular}{llrrrrrr}
+\toprule
+条件 & 手法 & dimension & value & identification & specification & count & 全体 \\
+\midrule
+\tabinput{results/tables/recall.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+cadでは物体検出+OCRが91.1\%で最も高く、OCR（83.3\%）より7.8ポイント、VLM（76.7\%）より14.4ポイント高かった（どちらも信頼区間が0を含まない）。
+scanでは物体検出+OCR（78.9\%）とVLM（80.0\%）が並び、OCRは34.4\%まで落ちた。
+countはどの手法も低い。VLMはcadで0\%で、同じ符号が何度出てきても1回しか書かない。
+
+\begin{table}[h]
+\centering\small
+\caption{手法間の差（ポイント）と95\%ブートストラップ信頼区間。}
+\label{tab:ci}
+\begin{tabular}{lllrl}
+\toprule
+指標 & 条件 & 比較 & 差 & 95\%信頼区間 \\
+\midrule
+\tabinput{results/tables/ci.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{質問タイプ別（論文 Table 5 相当）}
+
+\begin{table}[h]
+\centering\small
+\caption{質問タイプ別の正答率（\%、cad条件）。TL＝テキスト層、Det＝物体検出+OCR、直接＝VLM直接QA。}
+\label{tab:type}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lr rrrr rrrr}
+\toprule
+ & & \multicolumn{4}{c}{E2E（文字起こし→読み手）} & \multicolumn{4}{c}{Oracle} \\
+\cmidrule(lr){3-6}\cmidrule(lr){7-10}
+タイプ & 問数 & TL & OCR & Det & VLM & OCR & Det & VLM & 直接 \\
+\midrule
+\tabinput{results/tables/by_type.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+表\ref{tab:type}のとおり、specification（配筋・縮尺）は文字列がそのまま答えになるため、どの手法でも67--100\%と高い。
+dimension（部材リストの断面寸法）・value（スパン寸法・階高）・identification（交点の柱符号）は、表や平面の配置を読む必要があり、文字起こし経由ではおおむね45\%以下（0--46\%）にとどまる。
+VLM直接QAはdimensionで95.8\%、specificationで100\%に達し、表の読み取りで大差がついた。
+countとvalueは、直接QAでも50\%以下で、7BのVLMには平面図上の数え上げや寸法線の対応付けが難しい。
+
+なお、テキスト層のidentificationが71.4\%と高いのは、交点の柱符号を問う問題で読み手が最頻の「C2」と答え、偶然当たったものが多いためである。
+平らなテキストから交点の符号を特定する手がかりは、どの手法にもない。
+
+\subsection{テキスト品質の影響（論文 Table 7 相当）}
+
+\begin{table}[h]
+\centering\small
+\caption{cadからscanへの劣化（\%、Δはポイント）。tokF1は英数字トークンF1。}
+\label{tab:deg}
+\begin{tabular}{l rr rrr rrr}
+\toprule
+ & \multicolumn{2}{c}{tokF1} & \multicolumn{3}{c}{PageR@3} & \multicolumn{3}{c}{E2E} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-9}
+手法 & cad & scan & cad & scan & Δ & cad & scan & Δ \\
+\midrule
+\tabinput{results/tables/degradation.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+論文は、スキャン文書でOCRテキストを索引に混ぜると検索が40.9ポイント悪化すると報告した。
+本検証でもOCR（Tesseract）は、scanで英数字トークンF1が79.6\%から20.3\%に、PageR@3が56.7ポイント、E2Eが23.3ポイント下がった（表\ref{tab:deg}）。
+物体検出+OCRはPageR@3の低下が3.3ポイント、E2Eの低下が1.1ポイントで、劣化にほとんど影響されなかった。
+文字領域を先に検出してから向きを補正して読むため、ノイズや小さな回転があっても文字列を取りこぼしにくい。
+ただしscanでは再現率が下がる（トークン再現率91.6\%→39.5\%、表\ref{tab:fid}）。主に配筋表記の「D」を「0」と読むなどの誤認識である。
+VLMはscanでも値がほとんど変わらず、むしろ上がった。VLMの出力は反復ループの有無で大きく変わり、ページごとのばらつきが大きいため、この差は条件の違いというより揺らぎとみるべきである。
+
+\subsection{文字起こしの忠実度と実図面}
+
+\begin{table}[h]
+\centering\small
+\caption{テキスト層に対する忠実度（\%）。tokは英数字トークン（符号・寸法・図番など）、文字F1は空白を除く全文字、和文字Rはかな・漢字の再現率。}
+\label{tab:fid}
+\begin{tabular}{lll rrr rr}
+\toprule
+データ & 条件 & 手法 & tok P & tok R & tok F1 & 文字F1 & 和文字R \\
+\midrule
+\tabinput{results/tables/fidelity.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+合成図面のcadでは、物体検出+OCRの英数字トークンF1が93.7\%で最も高く、OCR（79.6\%）、VLM（76.5\%）が続いた（表\ref{tab:fid}）。
+OCRは適合率が96\%と高い一方で再現率が70\%で、小さな符号や回転した梁符号、丸囲みの通り芯記号を取りこぼす。
+VLMは和文字の再現率が58.3\%と低く、伏図・軸組図で寸法や符号の繰り返しを省く。
+
+実図面（和文の注記が多い竣工図8ページ）でも順位は同じで、物体検出+OCRがトークンF1 73.9\%、OCRが57.3\%、VLMが22.3\%だった。
+VLMは密な和文の図面で出力が途中で終わったり、反復ループに陥ったりして（8ページ中3ページで打ち切り）、書かれている文字の多くを書き起こせなかった。
+
+\subsection{VLMの誤りの傾向}
+
+cadの伏図に対する出力を比べると、VLMの誤りの性質がわかる。
+テキスト層には59行（柱符号11個、梁符号18個など）があるのに対し、VLMは29行しか出力しなかった。
+X1〜X4、C1〜C4、G1〜G4 と、出てきた符号の種類を1回ずつ並べ、寸法も一部しか書かない。しかもこの図面には存在しない「C4」を書いた。
+「同じ文字が複数回出てきても、出現ごとに1行ずつ書く」と指示しても、この傾向は変わらなかった。
+VLMは図面を書き起こすのではなく、何が描かれているかを要約している。論文がPre-Ingestionの「blind description」で情報が失われると指摘したのと同じ現象である。
+
+\begin{table}[h]
+\centering\small
+\caption{VLMの反復ループ（合成図面）。ストリーミング中に検出して打ち切った回数。}
+\label{tab:loops}
+\begin{tabular}{llrrr}
+\toprule
+条件 & 手法 & ページ & VLM呼び出し & 打ち切り \\
+\midrule
+\tabinput{results/tables/loops.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+反復ループは、ページ全体を渡すとcadで38ページ中15ページ、scanで11ページ、タイル分割では100回の呼び出し中11回起きた（表\ref{tab:loops}）。
+打ち切らなければ、1ページで2048トークンを使い切り、処理時間が数倍になる。
+
+\subsection{補助条件：VLMの2×2タイル}
+
+\begin{table}[h]
+\centering\small
+\caption{VLMのタイル分割（合成図面2セット、25ページ・60問、cad、\%）。他の手法も同じ部分集合で集計した。}
+\label{tab:tiled}
+\begin{tabular}{l rrrrr}
+\toprule
+手法 & tokF1 & PageR@3 & MRR & E2E & Oracle \\
+\midrule
+\tabinput{results/tables/tiled.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+ページを4分割して渡すと、VLMのPageR@3は80.0\%から96.7\%に上がり、和文字の取りこぼしも減った（表\ref{tab:tiled}）。
+解像度不足が要因の一つであることは確かだが、英数字トークンF1は77.3\%で物体検出+OCR（93.8\%）に届かず、処理時間とVLM呼び出しは4倍になった。
+
+\subsection{前処理コスト}
+
+\begin{table}[h]
+\centering\small
+\caption{1ページあたりの文字起こし時間の中央値（秒、Apple M1 Pro 16GB）とVLM呼び出し回数。}
+\label{tab:cost}
+\begin{tabular}{lrrr}
+\toprule
+手法 & cad & scan & VLM呼び出し/ページ \\
+\midrule
+\tabinput{results/tables/cost.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+物体検出+OCRはCPUだけで1ページ約1秒だった（表\ref{tab:cost}）。VLMはcadで中央値33秒、タイル分割では約2分かかった。
+実行中、他のアプリケーションによるメモリ逼迫（スワップ最大40GB）で、VLMとTesseractが大きく遅くなった時間帯があった。
+特にscanのVLM（218秒）とOCR（14秒）はその時間帯に重なっており、手法の性能差を表していない。順序の目安として読んでほしい。
+
+\subsection{追加実験：水平補正（デスキュー）と文字の向き補正}
+\label{sec:deskew}
+
+本編の3手法は、ページ全体の傾き補正（デスキュー）をしていない。
+物体検出+OCRは検出した四角形ごとに射影変換で水平にするので、ページの小さな傾きは文字列単位で吸収される。
+一方で、90°回転した短い符号は向きの判定で失敗していた（図\ref{fig:detcrops}）。
+「正しく水平にすれば精度が上がるか」を確かめるため、次の2つの補正を加えて比べた。
+
+\begin{description}
+  \item[デスキュー] 射影プロファイル法でページの傾きを推定し、回し戻す。画像を少しずつ回して、行ごとの黒画素数の分布が最も尖る角度を探す。
+  図面は通り芯や寸法線などの長い水平線が多いので推定しやすい。既知の角度（$\pm0.3$〜$0.8^\circ$）で回したcad画像20枚での推定誤差は、平均$0.016^\circ$、最大$0.02^\circ$だった。
+  scan画像の推定傾きは平均$0.37^\circ$、最大$0.83^\circ$、cad画像では$0^\circ$だった。
+  \item[向き補正] 物体検出+OCRの向き分類器の代わりに、切り出した各領域を0°と180°（高さ/幅が1.0以上なら90°と270°も）で認識し、認識信頼度が最も高い向きを採る。
+\end{description}
+
+図\ref{fig:orientflow}に、向き補正の前後で切り出し画像の扱いがどう変わるかを示す。
+従来の処理は、向きを2段階の規則で\textbf{1つに決めてから}1回だけ認識する。
+1段目は形の規則で、切り出しの高さが幅の1.5倍以上なら縦書きとみなして90°回す。2段目は向き分類器で、上下逆（180°）と判定した信頼度が0.9を超えれば反転する。
+向き補正では、向きを先に決めず、\textbf{候補の向きをすべて認識器にかけ}、認識信頼度が最も高い結果を採る。
+候補は「そのまま」と「180°回転」の2つで、切り出しの高さが幅以上（ほぼ正方形か縦長）なら「左に90°」「右に90°」を加えた4つである。
+向きを決める根拠が、画像の形と分類器から、「どの向きなら文字として最もはっきり読めるか」に変わる。
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=3mm and 3mm,
+  st/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=11mm, inner sep=3pt},
+  ar/.style={-{Stealth[length=2mm]}, semithick}]
+\node[font=\small\bfseries, anchor=west] (bt) at (0,0) {従来};
+\node[st, right=6mm of bt, fill=gray!10] (b1) {切り出し};
+\node[st, right=of b1, fill=orange!10, text width=26mm] (b2) {高さ/幅$\geq$1.5\\なら90°回す};
+\node[st, right=of b2, fill=orange!10, text width=28mm] (b3) {向き分類器\\180°の信頼度$>$0.9\\なら反転};
+\node[st, right=of b3, fill=orange!10, text width=18mm] (b4) {認識\\（1回）};
+\node[st, right=of b4, fill=gray!10] (b5) {結果};
+\draw[ar] (b1)--(b2); \draw[ar] (b2)--(b3); \draw[ar] (b3)--(b4); \draw[ar] (b4)--(b5);
+\node[font=\small\bfseries, anchor=west] (at) at (0,-2.3) {向き補正};
+\node[st, fill=gray!10] (a1) at (b1 |- at) {切り出し};
+\node[st, right=of a1, fill=green!8, text width=32mm] (a2) {候補を作る\\そのまま／180°回転\\（高さ/幅$\geq$1.0なら\\左に90°／右に90°も）};
+\node[st, right=of a2, fill=green!8, text width=24mm] (a3) {候補をすべて認識\\（2〜4回）};
+\node[st, right=of a3, fill=green!8, text width=28mm] (a4) {信頼度が最大の\\候補を採用};
+\node[st, right=of a4, fill=gray!10] (a5) {結果};
+\draw[ar] (a1)--(a2); \draw[ar] (a2)--(a3); \draw[ar] (a3)--(a4); \draw[ar] (a4)--(a5);
+\end{tikzpicture}
+\caption{向き補正の前後の処理。従来は形と分類器で向きを1つに決めてから読むが、向き補正では候補の向きをすべて読んでから、最もはっきり読めた向きを選ぶ。}
+\label{fig:orientflow}
+\end{figure}
+
+図\ref{fig:orientfix}は、図\ref{fig:detsteps}の伏図から取った切り出しについて、前後の処理を並べたものである。
+左から、切り出し画像、従来の処理で認識器に渡った画像とその結果、向き補正の4つの候補とそれぞれの認識結果（数字は認識信頼度）で、緑枠が採用された候補である。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{results/figures/orient_fix.pdf}
+\caption{向き補正の前後の比較（合成図面の伏図、cad）。従来の処理の結果は、青が正しく読めたもの、赤が誤り。向き補正の候補は、緑枠が採用されたもの（緑字は正解、赤字は誤り）。「候補外」は横長のため90°の候補を作らなかったもの。}
+\label{fig:orientfix}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{横長の文字列（1行目）}：「22000」は横長なので候補は2つだけである。そのまま読むと信頼度1.00で、従来と同じ結果になる。
+  \item \textbf{誤った上下反転の取り消し（2行目）}：表題欄の「図番」は、従来は向き分類器が180°と判定して反転し、「墨区」と読まれた。向き補正では、そのままの向き（「図番」0.99）が反転した向き（「墨区」0.75）より信頼度が高いので、正しく読める。
+  \item \textbf{90°回転した梁符号（3〜5行目）}：切り出しは16×20〜21pxとほぼ正方形で、高さ/幅が1.5に届かず、従来は90°回されなかった。
+  さらに向き分類器が180°反転させた例もあり（3・5行目）、「t0」「0」と読まれて信頼度0.5未満で捨てられるか、「3」と誤読された（4行目）。
+  向き補正では「右に90°」の候補がいずれも信頼度1.00で「G4」「G3」と読め、採用された。
+  \item \textbf{悪化した例（6行目）}：正方形に近い横書きの「G1」は、右端が柱の線にかかって切れている。そのままの向きでも「G1」（0.99）と読めているが、「左に90°」の候補も「G」を同じ0.99で返し、わずかに高い方として採用されて誤った。
+  向き補正は、候補を増やすぶん、短く崩れた文字列で別の向きに「もっともらしい読み」が出る危険がある。全体では改善のほうがはるかに大きかった（表\ref{tab:deskew}）が、信頼度が拮抗するときは「そのまま」を優先するなどの規則を加える余地がある。
+\end{itemize}
+
+読み手LLMは使わず、文字起こしの忠実度・回答転記率・検索で比べた（表\ref{tab:deskew}）。
+梁符号Rは、各ページのテキスト層にある梁符号（G1〜G4, B1）のうち、文字起こしに出てきた割合である。合成図面ではY方向の梁符号が90°回転して描かれている。
+
+\begin{table}[h]
+\centering\small
+\caption{水平補正と向き補正の効果（合成図面38ページ・90問、\%）。秒は1ページあたりの処理時間の中央値。}
+\label{tab:deskew}
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{ll rrrrr rrr}
+\toprule
+ & & & & \multicolumn{3}{c}{回答転記率} & & & \\
+\cmidrule(lr){5-7}
+条件 & 手法 & tokF1 & 梁符号R & 全体 & ident. & count & PageR@3 & MRR & 秒 \\
+\midrule
+\tabinput{results/tables/deskew.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\begin{minipage}[t]{\linewidth}
+\centering
+\caption{回答転記率の差（ポイント）と95\%信頼区間。}
+\label{tab:deskewci}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrl}
+\toprule
+条件 & 比較 & 差 & 95\%区間 \\
+\midrule
+\tabinput{results/tables/deskew_ci.tex}
+\bottomrule
+\end{tabular}
+\end{minipage}
+
+\vspace{4mm}
+\begin{minipage}[t]{\linewidth}
+\centering
+\caption{図\ref{fig:detsteps}の伏図にある90°回転した梁符号の読み取り結果。}
+\label{tab:deskewrot}
+\begin{tabular}{lll}
+\toprule
+正解 & 補正なし & 向き補正 \\
+\midrule
+\tabinput{results/tables/deskew_rot.tex}
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\paragraph{向き補正は大きく効いた} cadでは、梁符号の再現率が79.4\%から98.7\%に、回答転記率が91.1\%から97.8\%に上がった（差+6.7ポイント、95\%信頼区間+2.2〜+12.2）。
+countの回答転記率は41.7\%から91.7\%になった。回転した梁符号を数え落とさなくなったためである。
+図\ref{fig:detsteps}の伏図では、90°回転した梁符号6個のうち、補正なしで正しく読めたのは1個だったが、向き補正後は6個すべてを読めた（表\ref{tab:deskewrot}）。
+実図面でもトークンF1が73.9\%から77.2\%に上がった。処理時間の増加は1ページあたり1秒未満である。
+一方scanでは、梁符号の再現率は13.0\%から21.1\%に上がったものの、回答転記率はほぼ変わらなかった（$-$1.1ポイント）。scanでは向きより先に、画像のぼけとノイズで文字そのものが読めていない。
+
+\paragraph{デスキューはほとんど効かなかった} cadは傾きが0°なので結果は変わらない。
+scanでは、OCR（Tesseract）のPageR@3が42.2\%から52.2\%に上がったが、トークンF1は20.3\%から21.2\%、回答転記率は34.4\%から36.7\%とわずかな改善にとどまった。
+物体検出+OCRでは、トークンF1が51.3\%から53.2\%に上がった一方、回答転記率は78.9\%から75.6\%に下がった（$-$3.3ポイント、区間の上端が0）。デスキューと向き補正を両方かけると$-$4.4ポイント（区間$-$8.9〜$-$1.1）で、はっきり下がった。
+デスキューの回転で画像をもう一度補間するため、細い文字がさらにぼけた可能性がある。
+本検証のscanの傾き（平均0.37°）程度なら、物体検出+OCRは文字列ごとの射影変換ですでに吸収しており、精度を下げているのは傾きではなく、解像度・ぼけ・ノイズである。
+
+まとめると、精度を上げたのは「ページを水平にすること」ではなく、「文字列ごとに正しい向きにそろえること」だった。
+デスキューは、傾きが数度以上ある実際のスキャンや、ページ単位で読むOCR（Tesseract）では効く余地がある。
+なお、この追加実験では読み手LLMによるQAは再実行していない。
+
+%======================================================================
+\section{考察}
+
+\subsection{どの手法が図面の文字起こしに向くか}
+
+論文の評価軸のうち、文字起こしの質を直接反映する検索層と回答転記率では、\textbf{物体検出+OCRが最も良かった}。
+\begin{itemize}
+  \item cadでの検索（PageR@3 100\%、MRR 0.989）と回答転記率（91.1\%）が3手法で最高。
+  \item scanでも検索の低下が3.3ポイントで、劣化に強い。
+  \item 実図面でもトークンF1が最高（73.9\%）。
+  \item 1ページ約1秒、CPUのみで動き、書かれていない文字を作らない。
+\end{itemize}
+OCR（Tesseract）はきれいな画像では十分使えるが、スキャン品質の図面には使えない。
+VLMは画像の劣化には強いが、要約・省略・幻覚・反復ループがあり、文字起こしの道具としては信頼性が低い。
+
+\subsection{文字起こしだけではQAには足りない}
+
+一方で、どの文字起こしも、読み手LLMに渡すとQAの正答率は最大でも41\%にとどまった。テキスト層ですら55.6\%である。
+図面の情報は「何が書いてあるか」だけでなく「どこに書いてあるか」（表のどの行・列か、どの通り芯の交点か）に宿っており、1行1項目の文字起こしでは後者が失われる。
+同じ7BのVLMでも、画像と質問を直接渡すと71.1\%に上がった。
+
+\subsection{推奨する構成}
+
+以上から、論文のDVIと同じく、索引と理解を分ける構成を推奨する。
+\begin{enumerate}
+  \item \textbf{索引（どのページか）}：ベクターPDFならテキスト層をそのまま使う。画像やスキャンのPDFなら物体検出+OCR（PP-OCR系）で文字起こしし、BM25で検索する。
+  \item \textbf{回答（何が書いてあるか）}：検索で絞ったページの画像を、質問とともにVLMに渡す。
+\end{enumerate}
+物体検出+OCRの誤りの多くは、図\ref{fig:detcrops}のとおり、回転した短い文字列の向きの扱いで生じていた。
+\ref{sec:deskew}節の向き補正（複数の向きで認識して信頼度の最も高い結果を採る）で、cadの梁符号の再現率は98.7\%、回答転記率は97.8\%まで上がった。
+物体検出+OCRを使う場合は、この向き補正を組み込むことを推奨する。
+ページ全体のデスキューは、物体検出+OCRにはほとんど効果がなかった。
+
+文字起こしの結果をそのまま構造化データとして使う場合は、平らなテキストではなく、物体検出+OCRが返す座標を保ったまま、表の行・列や通り芯との対応を復元する処理（本リポジトリの drawmatch が行っている解析）が必要である。
+
+\subsection{限界}
+
+\begin{itemize}
+  \item 合成図面は、作図規約と質問を同じ設計者が作っており、実図面より単純である。実図面ではQAを評価していない。
+  \item 質問は90問で、タイプ別では12--24問と少ない。差の多くは信頼区間が0をまたぐ。
+  \item ローカルで動く7Bモデルだけを使った。論文のGemini 3.1 Proのような大規模VLMでは、VLMの文字起こしの質も直接QAの正答率も上がる可能性が高い。
+  \item OCRはTesseractの1設定（psm 11）、物体検出+OCRはPP-OCRv6のsmallモデルだけを試した。
+  \item VLMのタイル分割は計算時間の都合で一部のデータでだけ実行した。
+  \item 処理時間は、実行中のメモリ逼迫の影響を受けている。
+  \item scan画像の劣化の乱数シードに、実行ごとに変わる Python の \code{hash()} を使っていた。本報告の結果は \code{.cache/} に保存した画像で計算しており、最初から作り直すと scan 画像は少し変わる（コードは固定シードに修正済み）。
+  \item scanの傾きは$\pm0.8^\circ$の範囲でしか試していない。数度以上傾いた実スキャンでのデスキューの効果は未検証である。
+\end{itemize}
+
+%======================================================================
+\section{再現方法}
+
+\begin{verbatim}
+uv sync --group eval
+ollama pull qwen2.5vl:7b && ollama pull qwen2.5:7b-instruct-q4_K_M
+cd report/transcription
+# Tesseract の jpn/eng/osd（tessdata_best）を .cache/tessdata に置く
+PYTHONPATH=../.. uv run python tbench.py all      # 文字起こし・QA・VLM直接QA（数時間）
+PYTHONPATH=../.. uv run jupyter nbconvert --to notebook --execute --inplace \
+    transcription_eval.ipynb                     # 表と図を results/ に書き出す
+latexmk -lualatex report.tex
+\end{verbatim}
+中間結果（画像・文字起こし）は \code{.cache/}、QAの回答と表・図は \code{results/} に保存される。どちらもキャッシュとして再利用される。
+
+\begin{thebibliography}{9}
+\bibitem{xu2026dvi} T. Xu, ``Index Light, Reason Deep: Deferred Visual Ingestion for Visual-Dense Document Question Answering,'' arXiv:2602.14162, 2026.
+\bibitem{smith2007} R. Smith, ``An Overview of the Tesseract OCR Engine,'' in \emph{ICDAR}, 2007.
+\bibitem{ppocr} C. Cui et al., ``PaddleOCR 3.0 Technical Report,'' arXiv:2507.05595, 2025.
+\bibitem{qwen25vl} S. Bai et al., ``Qwen2.5-VL Technical Report,'' arXiv:2502.13923, 2025.
+\end{thebibliography}
+
+\end{document}
